@@ -162,6 +162,8 @@ pub struct Palette {
     pub solid: Color,
     /// The border of the glass, top and bottom.
     pub rim: (Color, Color),
+    /// Inner specular reflection gradient of Liquid Glass, top and bottom.
+    pub sheen: (Color, Color),
     /// Set in a contrast theme: shapes get this outline, because a faint fill does not show them there.
     pub edge: Option<Color>,
     pub good: Color,
@@ -172,36 +174,37 @@ pub struct Palette {
 impl Palette {
     pub fn new(dark: bool, accent: Color, strength: f32) -> Self {
         let (h, _, _) = accent.hsl();
-        let strength = strength.clamp(0.3, 0.95);
+        let strength = strength.clamp(0.15, 0.95);
         let on_accent = if accent.contrast(rgb(0x101014)) >= accent.contrast(Color::WHITE) { rgb(0x101014) } else { Color::WHITE };
         if dark {
-            let base = Color::from_hsl(h, 0.16, 0.075);
-            let deep = Color::from_hsl(h, 0.20, 0.055);
+            let base = Color::from_hsl(h, 0.11, 0.115);
+            let deep = Color::from_hsl(h, 0.13, 0.05);
             Self {
                 dark,
                 text: rgb(0xf6f6f8),
-                dim: Color::WHITE.alpha(0.66),
-                faint: Color::WHITE.alpha(0.48),
-                card: Color::WHITE.alpha(0.065),
+                dim: Color::WHITE.alpha(0.72),
+                faint: Color::WHITE.alpha(0.51),
+                card: Color::WHITE.alpha(0.085),
                 track: Color::WHITE.alpha(0.12),
-                well: Color::WHITE.alpha(0.065),
-                raised: Color::WHITE.alpha(0.17),
-                glow: Color::WHITE.alpha(0.065),
-                line: Color::WHITE.alpha(0.09),
+                well: Color::WHITE.alpha(0.075),
+                raised: Color::WHITE.alpha(0.20),
+                glow: Color::WHITE.alpha(0.085),
+                line: Color::WHITE.alpha(0.12),
                 accent,
                 on_accent,
-                tint: (base.alpha(strength), deep.alpha((strength + 0.08).min(0.97))),
+                tint: (base.alpha(strength), deep.alpha((strength + 0.07).min(0.95))),
                 solid: Color::from_hsl(h, 0.10, 0.09),
-                rim: (Color::WHITE.alpha(0.16), Color::WHITE.alpha(0.048)),
+                rim: (Color::WHITE.alpha(0.46), Color::WHITE.alpha(0.18)),
+                sheen: (Color::WHITE.alpha(0.20), Color::WHITE.alpha(0.085)),
                 edge: None,
                 good: rgb(0x4ade80),
                 warn: rgb(0xfbbf24),
                 bad: rgb(0xf87171),
             }
         } else {
-            // White glass needs more body than black, or a dark wallpaper makes it look dirty.
-            let strength = 1.0 - (1.0 - strength) * 0.62;
-            let base = Color::from_hsl(h, 0.30, 0.97);
+            // Crystal-clear Liquid Glass in light mode without looking milky.
+            let strength = (0.22 + strength * 0.72).clamp(0.28, 0.90);
+            let base = Color::from_hsl(h, 0.12, 0.98);
             let mut accent = accent;
             while accent.contrast(Color::WHITE) < 4.5 {
                 accent = accent.mix(Color::BLACK, 0.06);
@@ -211,17 +214,18 @@ impl Palette {
                 text: rgb(0x16161a),
                 dim: Color::BLACK.alpha(0.68),
                 faint: Color::BLACK.alpha(0.56),
-                card: Color::WHITE.alpha(0.46),
+                card: Color::WHITE.alpha(0.50),
                 track: Color::BLACK.alpha(0.08),
                 well: Color::BLACK.alpha(0.055),
-                raised: Color::WHITE.alpha(0.88),
-                glow: Color::BLACK.alpha(0.045),
-                line: Color::BLACK.alpha(0.08),
+                raised: Color::WHITE.alpha(0.92),
+                glow: Color::BLACK.alpha(0.065),
+                line: Color::BLACK.alpha(0.09),
                 accent,
                 on_accent: Color::WHITE,
-                tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.35, 0.9), 0.6).alpha((strength + 0.06).min(0.97))),
+                tint: (base.alpha(strength), base.mix(Color::from_hsl(h, 0.18, 0.92), 0.5).alpha((strength + 0.06).min(0.95))),
                 solid: Color::from_hsl(h, 0.16, 0.95),
-                rim: (Color::WHITE.alpha(0.7), Color::WHITE.alpha(0.21)),
+                rim: (Color::WHITE.alpha(0.96), Color::WHITE.alpha(0.48)),
+                sheen: (Color::WHITE.alpha(0.50), Color::WHITE.alpha(0.20)),
                 edge: None,
                 good: rgb(0x16a34a),
                 warn: rgb(0xb45309),
@@ -250,6 +254,7 @@ impl Palette {
             tint: (c.window, c.window),
             solid: c.window,
             rim: (c.text, c.text),
+            sheen: (Color::BLACK.alpha(0.0), Color::BLACK.alpha(0.0)),
             edge: Some(c.text),
             good: c.text,
             warn,

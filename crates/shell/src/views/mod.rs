@@ -4,6 +4,7 @@ pub mod clips;
 pub mod home;
 pub mod marks;
 pub mod menu;
+pub mod menubar;
 pub mod note;
 pub mod quick;
 pub mod settings;
@@ -64,6 +65,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::StartFolder(_) => st.start_folder().map_or_else(|| tr("Folder").into(), |f| f.name.clone()),
         What::Calendar => tr("Calendar").into(),
         What::Start => tr("Start").into(),
+        What::Spotlight => tr("Spotlight").into(),
         What::Code => tr("Login code").into(),
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
@@ -83,6 +85,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Menu(_) => tr("Menu").into(),
         What::Tip(t) => t.clone(),
         What::Note => tr("Notifications").into(),
+        What::MenuBar => tr("Menu bar").into(),
         What::Island(i) | What::Widget(i) => settings::island_name(*i).into(),
     }
 }
@@ -93,6 +96,7 @@ pub fn topics(w: &What) -> u32 {
     match w {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS | KEYBOARD | WEATHER,
         What::Island(I::Status) => CLOCK | SECOND | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD,
+        What::MenuBar => CLOCK | SECOND | NET | SOUND | POWER | WEATHER | PRIVACY | KEYBOARD | APPS | MEDIA | TIMER | NOTES | PILL | TRAY | ICONS | LIMITS | STATS | VIEW,
         What::Island(I::Tray) | What::Widget(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
         What::Island(I::Desktops) => APPS,
@@ -110,14 +114,14 @@ pub fn topics(w: &What) -> u32 {
         What::Widget(_) => VIEW,
         What::Home => MEDIA | SOUND | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW | UPDATE,
         What::Player => MEDIA | SOUND | ICONS | VIEW,
-        What::Start | What::StartFolder(_) => SEARCH | ICONS | APPS | EDIT | VIEW,
+        What::Start | What::Spotlight | What::StartFolder(_) => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Calendar => AGENDA | CLOCK | EDIT | VIEW,
         What::Code => PILL | VIEW,
         What::Clips => LISTS | ICONS | EDIT | VIEW | CLOCK,
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Update => UPDATE | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
-        What::Quick(_) => SOUND | NET | POWER | PRIVACY | TRAY | ICONS | VIEW | EDIT | TIMER,
+        What::Quick(_) => SOUND | NET | POWER | PRIVACY | TRAY | ICONS | VIEW | EDIT | TIMER | MEDIA,
         What::Weather => WEATHER | VIEW,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
         What::Carried(_) => APPS | ICONS,
@@ -184,12 +188,14 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
             } + if st.pill_lies(monitor) { " lies" } else { "" },
         ),
         What::Island(i) => (format!("{i:?}"), String::new()),
+        What::MenuBar => ("menubar".into(), String::new()),
         What::Note => (st.toast.as_ref().map_or(String::new(), |t| format!("note{}{}", t.note.id, t.note.title)), String::new()),
         What::Home => ("home".into(), format!("{:?}", st.tab)),
         What::Player => ("player".into(), (st.tab == Tab::Lyrics).to_string()),
         What::Clips => (format!("clips{}", st.peek), format!("{:?}", st.sort)),
         // The results are chrome, not a list, and the panel changes size: a page change.
         What::Start => (format!("start{}", st.draft(Field::Search).trim().is_empty()), String::new()),
+        What::Spotlight => (format!("spotlight{}", st.draft(Field::Search).trim().is_empty()), String::new()),
         What::Update => (format!("update{:?}", std::mem::discriminant(&st.update.stage)), String::new()),
         What::Settings(_) if settings::finding(st) => ("settings".into(), "find".into()),
         What::Settings(p) => ("settings".into(), format!("{p:?}")),
@@ -203,10 +209,12 @@ pub fn key(st: &State, w: &What, monitor: isize) -> Key {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
+        What::MenuBar => (ctx.w, menubar::H),
         What::Home => home::size(st, ctx),
         What::Player => home::player_size(st),
         What::Calendar => home::month_size(st, ctx),
         What::Start => start::size(st, ctx),
+        What::Spotlight => start::spotlight_size(st, ctx),
         What::StartFolder(_) => start::folder_size(st, ctx),
         What::Code => bar::CODE_SIZE,
         What::Clips => clips::size(ctx),
@@ -236,10 +244,16 @@ fn swatch(t: &str) -> Option<smooth_core::color::Color> {
 /// Corner radius of glass of that size.
 pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
     let round = match what {
+        What::MenuBar => 0.0,
+        What::Island(smooth_core::config::Island::Apps) if st.cfg.bar.is_mac() => 22.0,
         What::Island(_) => (w.min(h) / 2.0).min(24.0),
-        What::Menu(_) | What::Widget(smooth_core::config::Island::Tray) => 18.0,
+        What::Menu(_) => 14.0,
+        What::Widget(smooth_core::config::Island::Tray) => 18.0,
         What::Carried(_) => 15.0,
         What::Tip(_) => 11.0,
+        What::Switcher if switcher::is_strip(st) => 28.0,
+        What::Spotlight => 20.0,
+        What::Quick(_) | What::Home | What::Start | What::Switcher => 22.0,
         What::Widget(_) | What::Weather | What::Calendar | What::Windows(_) | What::Note => 24.0,
         _ => 28.0,
     };
@@ -249,10 +263,12 @@ pub fn radius(st: &State, what: &What, (w, h): (f32, f32)) -> f32 {
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
+        What::MenuBar => menubar::draw(ui),
         What::Home => home::draw(ui),
         What::Player => home::draw_player(ui),
         What::Calendar => home::month(ui),
         What::Start => start::draw(ui),
+        What::Spotlight => start::draw_spotlight(ui),
         What::StartFolder(_) => start::folder(ui),
         What::Code => bar::code(ui),
         What::Clips => clips::draw(ui),

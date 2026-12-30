@@ -360,11 +360,11 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
         Act::MuteApp(s.exe.clone(), !s.muted),
     );
     icon.role = Role::Toggle(s.muted);
-    let line = rect(r.x + 4.0, r.y, r.w - 10.0, r.h);
+    let line = rect(r.x + 4.0, r.cy() - 11.0, r.w - 10.0, 22.0);
     let bar = rect(line.x, line.cy() - 2.0, line.w, 4.0);
     ui.p.fill(bar, 2.0, c.track);
     ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, c.dim);
-    ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, c.text);
+    ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.5, c.text);
     let spot = ui.spot(line, &pair(tr("Volume"), &name), 0.0, Act::Slide(Slide::App(s.exe.clone())));
     (spot.role, spot.glow, spot.value) = (Role::Slider, None, v);
     spot.tip = Some(format!("{name}{}{}", smooth_core::i18n::comma(), super::bar::percent(v)));
@@ -765,6 +765,8 @@ mod tests {
     #[test]
     fn the_list_grows_with_what_waits_in_it() {
         let mut st = state();
+        st.cfg.bar.mode = smooth_core::config::BarMode::Smooth;
+        st.cfg.bar.floating_panels = false;
         let list = |st: &State, h: f32| parts(st, screen(h)).list.unwrap();
         let few = size(&st, screen(1080.0)).1;
         assert_eq!(list(&st, 1080.0), LIST);
@@ -792,6 +794,8 @@ mod tests {
     fn the_month_of_the_clock_keeps_its_height() {
         let easel = Easel::new();
         let mut st = state();
+        st.cfg.bar.mode = smooth_core::config::BarMode::Smooth;
+        st.cfg.bar.floating_panels = false;
         for h in [1080.0, 617.0, 540.0] {
             let ctx = screen(h);
             // Four, five and six weeks.
@@ -811,6 +815,7 @@ mod tests {
     fn a_new_event_can_be_typed_on_a_low_screen() {
         let easel = Easel::new();
         let mut st = state();
+        st.cfg.bar.mode = smooth_core::config::BarMode::Smooth;
         // Six weeks, and more on that day than is ever shown.
         st.day = smooth_core::date::Date::new(2026, 8, 14);
         st.own = (8..14).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60) }).collect();

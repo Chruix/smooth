@@ -1,11 +1,39 @@
-//! Alt+Tab: live pictures of every window, numbered, filtered by typing.
+//! Alt+Tab: macOS-style horizontal icon strip (`Strip`) or live window previews (`Grid`), numbered, filtered by typing.
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::Color;
+use smooth_core::config::SwitcherStyle;
 use smooth_core::i18n::tr;
 use smooth_core::rect;
 
 const PAD: f32 = 16.0;
 const HEAD: f32 = 32.0;
+const STRIP_PAD_X: f32 = 20.0;
+const STRIP_PAD_Y: f32 = 16.0;
+const STRIP_CELL_W: f32 = 94.0;
+const STRIP_CELL_H: f32 = 98.0;
+const STRIP_GAP_X: f32 = 6.0;
+const STRIP_GAP_Y: f32 = 8.0;
+const STRIP_CAPTION: f32 = 22.0;
+const STRIP_BOX: f32 = 76.0;
+
+/// Whether the switcher uses the macOS horizontal icon strip or the live window thumbnail grid.
+pub fn is_strip(st: &State) -> bool {
+    match st.cfg.switcher.style {
+        SwitcherStyle::Auto => st.cfg.bar.is_mac(),
+        SwitcherStyle::Strip => true,
+        SwitcherStyle::Grid => false,
+    }
+}
+
+/// Columns and rows for the horizontal icon strip.
+fn strip_layout(n: usize, ctx: Ctx) -> (usize, usize) {
+    let n = n.max(1);
+    let room = (ctx.w * 0.86 - 2.0 * STRIP_PAD_X).max(STRIP_CELL_W);
+    let max_cols = (((room + STRIP_GAP_X) / (STRIP_CELL_W + STRIP_GAP_X)).floor() as usize).clamp(1, 10);
+    let cols = n.min(max_cols);
+    (cols, n.div_ceil(cols))
+}
 
 /// Columns and tile size for `n` windows on this screen.
 fn grid(n: usize, ctx: Ctx) -> (usize, f32, f32) {
@@ -37,6 +65,15 @@ fn cell(i: usize, n: usize, cols: usize) -> (f32, f32) {
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let n = st.switch.len();
     let filter = if st.draft(Field::Filter).is_empty() { 0.0 } else { 40.0 };
+    if is_strip(st) {
+        if n == 0 {
+            return (360.0, 124.0 + filter);
+        }
+        let (cols, rows) = strip_layout(n, ctx);
+        let w = (cols as f32 * STRIP_CELL_W + (cols - 1) as f32 * STRIP_GAP_X + 2.0 * STRIP_PAD_X).max(240.0);
+        let h = rows as f32 * STRIP_CELL_H + (rows - 1) as f32 * STRIP_GAP_Y + 2.0 * STRIP_PAD_Y + STRIP_CAPTION + filter;
+        return (w, h);
+    }
     if n == 0 {
         return (380.0, 130.0 + filter);
     }
@@ -46,7 +83,9 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
 
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let mut a = ui.p.area().inset(PAD, PAD);
+    let strip = is_strip(st);
+    let (pad_x, pad_y) = if strip { (STRIP_PAD_X, STRIP_PAD_Y) } else { (PAD, PAD) };
+    let mut a = ui.p.area().inset(pad_x, pad_y);
     if !st.draft(Field::Filter).is_empty() {
         let mut f = a.cut_top(34.0);
         a.cut_top(6.0);
@@ -55,6 +94,9 @@ pub fn draw(ui: &mut Ui) {
     }
     if st.switch.is_empty() {
         return ui.empty(a, g::WINDOW, tr("No windows"), if st.draft(Field::Filter).is_empty() { "" } else { tr("Nothing matches") });
+    }
+    if strip {
+        return draw_strip(ui, a);
     }
     let (cols, w, h) = grid(st.switch.len(), ui.ctx);
     let left = a.cx() - cols as f32 * w / 2.0;
@@ -95,6 +137,56 @@ pub fn draw(ui: &mut Ui) {
     }
 }
 
+fn draw_strip(ui: &mut Ui, a: smooth_core::Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let n = st.switch.len();
+    let (cols, _rows) = strip_layout(n, ui.ctx);
+    let total_w = cols as f32 * STRIP_CELL_W + (cols - 1) as f32 * STRIP_GAP_X;
+    let left = a.cx() - total_w / 2.0;
+    let step_x = STRIP_CELL_W + STRIP_GAP_X;
+    let step_y = STRIP_CELL_H + STRIP_GAP_Y;
+    let mut close = None;
+    for (i, hwnd) in st.switch.iter().enumerate() {
+        let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) else { continue };
+        let id = st.owner.get(hwnd).cloned().unwrap_or_default();
+        let name = if id.is_empty() { win.title.clone() } else { st.app_name(&id) };
+        let (x, y) = cell(i, n, cols);
+        let r = rect(left + x * step_x, a.y + y * step_y, STRIP_CELL_W, STRIP_CELL_H);
+        let on = i == st.selected;
+        // Register window spot first so keyboard row navigation (`go_switcher`) maps 1:1 with `st.switch`.
+        let s = ui.spot(r, &win.title, 18.0, Act::Window(*hwnd));
+        s.role = Role::Radio(on);
+        s.glow = st.cfg.switcher.by_click.then_some(18.0);
+        let box_r = rect(r.cx() - STRIP_BOX / 2.0, r.y + 2.0, STRIP_BOX, STRIP_BOX);
+        if on {
+            let well = if c.dark { Color::WHITE.alpha(0.16) } else { Color::BLACK.alpha(0.09) };
+            let rim = Color::WHITE.alpha(if c.dark { 0.35 } else { 0.65 });
+            ui.p.fill(box_r, 18.0, well);
+            ui.p.stroke(box_r.inset(0.5, 0.5), 17.5, 1.0, rim);
+            ui.out.ring = Some((box_r, 18.0));
+        }
+        ui.picture(&IconRef::App(id), box_r.center(54.0, 54.0));
+        if st.pointed == Some(*hwnd) {
+            close = Some((rect(box_r.right() - 20.0, box_r.y - 2.0, 22.0, 22.0), format!("{} {}", tr("Close"), win.title), *hwnd));
+        } else if i < 9 {
+            ui.center(&(i + 1).to_string(), rect(box_r.x + 4.0, box_r.y + 3.0, 16.0, 14.0), 10.5, 600, c.faint);
+        }
+        if win.minimized {
+            ui.p.circle(box_r.right() - 9.0, box_r.bottom() - 9.0, 3.0, c.dim);
+        }
+        ui.center(&name, rect(r.x + 2.0, box_r.bottom() + 4.0, r.w - 4.0, 16.0), 11.5, if on { 600 } else { 400 }, if on { c.text } else { c.dim });
+    }
+    if let Some(hwnd) = st.switch.get(st.selected) {
+        if let Some(win) = st.wins.iter().find(|x| x.hwnd == *hwnd) {
+            let caption = if win.minimized { format!("{} · {}", win.title, tr("Minimized")) } else { win.title.clone() };
+            ui.center(&caption, rect(a.x + 8.0, a.bottom() - 18.0, a.w - 16.0, 18.0), 12.0, 400, c.dim);
+        }
+    }
+    if let Some((r, label, hwnd)) = close {
+        ui.icon_button(r, g::CLOSE, &label, Act::CloseWindow(hwnd));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,7 +221,22 @@ mod tests {
     }
     fn state() -> State {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
-        State::new(Default::default(), look)
+        let mut st = State::new(Default::default(), look);
+        st.cfg.switcher.style = SwitcherStyle::Grid;
+        st
+    }
+    #[test]
+    fn strip_mode_lays_out_horizontal_icons_and_allows_closing() {
+        let mut st = state();
+        st.cfg.switcher.style = SwitcherStyle::Strip;
+        st.pointed = Some(2);
+        let o = out(&mut st, &[(1, "a", false), (2, "b", true), (3, "c", false)]);
+        assert!(o.thumbs.is_empty());
+        assert!(matches!(o.spots[0].act, Act::Window(1)));
+        assert!(matches!(o.spots[1].act, Act::Window(2)));
+        assert!(matches!(o.spots[2].act, Act::Window(3)));
+        assert!(matches!(o.spots[3].act, Act::CloseWindow(2)));
+        assert!(o.ring.is_some());
     }
     #[test]
     fn minimized_windows_have_a_picture_too() {

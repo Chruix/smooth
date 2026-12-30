@@ -100,6 +100,7 @@ pub fn run(args: &[String]) -> Result<()> {
             std::process::exit(2);
         };
         let open = val("open").and_then(|name| pick(&mut st, name)).and_then(|v| v.into_iter().next()).filter(|w| !matches!(w, What::Island(_)));
+        st.top_active = open.clone();
         // The pill is as wide as before somebody pointed at it.
         if let Some(k) = st.keys.take() {
             let ctx = Ctx { apps: 0, monitor: k.monitor, w: 1920.0, h: 1080.0 };
@@ -144,6 +145,12 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "bar-smooth" => {
+            st.cfg.bar.mode = smooth_core::config::BarMode::Smooth;
+            return Some(vec![]);
+        }
+        "menubar" => What::MenuBar,
+        "menu-apple" => What::Menu(Menu::Apple),
         "bar-squares" => {
             st.cfg.bar.start_button = StartButton::Squares;
             return Some(vec![]);
@@ -279,6 +286,21 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.results = crate::search::results(st, "no");
             What::Start
         }
+        "spotlight" => {
+            st.field = Some(Field::Search);
+            What::Spotlight
+        }
+        "spotlight-results" => {
+            st.drafts.insert(Field::Search, TextBox::new("no"));
+            st.field = Some(Field::Search);
+            st.results = crate::search::results(st, "no");
+            st.selected = 0;
+            What::Spotlight
+        }
+        "switcher-grid" => {
+            st.cfg.switcher.style = smooth_core::config::SwitcherStyle::Grid;
+            What::Switcher
+        }
         "code" => What::Code,
         "update" | "updating" | "updated" | "stuck" => {
             st.update = new_version(name != "updated");
@@ -356,6 +378,8 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Quick(Quick::Main)
         }
         "tray-quick" | "tray-pins" | "tray-bar" | "tray-arrow" => {
+            st.tray.clear();
+            st.cfg.bar.tray_pins.clear();
             for (id, label) in [
                 ("Microsoft.Windows.Explorer", "Explorer"),
                 (r"C:\Windows\System32\notepad.exe", "Notepad"),
@@ -781,13 +805,72 @@ fn agent(title: &str, phase: Phase) -> Agent {
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
-    let shadow = if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 } * if st.pal.dark { 0.018 } else { 0.007 };
-    for i in (1..=14).rev().filter(|_| shadow > 0.0) {
-        let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(shadow));
+    let shadow = if st.pal.edge.is_some() { 0.0 } else { st.cfg.look.shadows / 100.0 } * if st.pal.dark { 0.026 } else { 0.011 };
+    for i in (1..=16).rev().filter(|_| shadow > 0.0) {
+        let g = i as f32 * 1.7;
+        let k = if i <= 4 { 1.45 } else { 1.0 };
+        p.fill(rect(r.x - g, r.y - g + 6.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha((shadow * k).min(0.18)));
     }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, if st.pal.edge.is_some() { 2.0 } else { 1.0 }, st.pal.rim.0);
+    p.fill_gradient(
+        r,
+        radius,
+        &[
+            (0.00, st.pal.sheen.0),
+            (0.10, st.pal.sheen.0.alpha(st.pal.sheen.0.a * 0.38)),
+            (0.34, st.pal.sheen.0.alpha(st.pal.sheen.0.a * 0.04)),
+            (0.85, st.pal.sheen.1.alpha(0.0)),
+            (1.00, st.pal.sheen.1),
+        ],
+        false,
+    );
+    if st.pal.edge.is_some() {
+        p.stroke(r.inset(0.5, 0.5), (radius - 0.5).max(0.0), 2.0, st.pal.rim.0);
+    } else if st.pal.dark {
+        let k = if st.pal.rim.0.a == 0.0 { 0.0 } else { 1.0 };
+        p.stroke_gradient(
+            r.inset(1.4, 1.4),
+            (radius - 1.4).max(0.0),
+            0.95,
+            &[(0.00, Color::WHITE.alpha(0.13 * k)), (0.30, Color::WHITE.alpha(0.0)), (0.78, Color::BLACK.alpha(0.0)), (1.00, Color::BLACK.alpha(0.24 * k))],
+            false,
+        );
+        p.stroke_gradient(
+            r.inset(0.45, 0.45),
+            (radius - 0.45).max(0.0),
+            1.15,
+            &[
+                (0.00, st.pal.rim.0),
+                (0.24, st.pal.rim.0.mix(st.pal.rim.1, 0.58)),
+                (0.52, st.pal.rim.1.alpha(st.pal.rim.1.a * 0.55)),
+                (0.82, st.pal.rim.1.alpha(st.pal.rim.1.a * 0.85)),
+                (1.00, st.pal.rim.0.alpha(st.pal.rim.0.a * 0.58)),
+            ],
+            false,
+        );
+    } else {
+        let k = if st.pal.rim.0.a == 0.0 { 0.0 } else { 1.0 };
+        p.stroke_gradient(
+            r.inset(0.45, 0.45),
+            (radius - 0.45).max(0.0),
+            0.85,
+            &[(0.00, Color::BLACK.alpha(0.09 * k)), (0.50, Color::BLACK.alpha(0.12 * k)), (1.00, Color::BLACK.alpha(0.16 * k))],
+            false,
+        );
+        p.stroke_gradient(
+            r.inset(1.4, 1.4),
+            (radius - 1.4).max(0.0),
+            1.25,
+            &[
+                (0.00, st.pal.rim.0),
+                (0.25, st.pal.rim.0.mix(st.pal.rim.1, 0.50)),
+                (0.52, st.pal.rim.1.alpha(st.pal.rim.1.a * 0.60)),
+                (0.82, st.pal.rim.1),
+                (1.00, st.pal.rim.0.alpha(st.pal.rim.0.a * 0.78)),
+            ],
+            false,
+        );
+    }
 }
 
 /// One view the way the compositor would show it.
@@ -871,6 +954,43 @@ fn source(st: &State, sh: &Shared, mut ctx: Ctx, w: &What) -> Rect {
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], open: Option<&What>, screen: (f32, f32), scale: f32, scroll: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: screen.0, h: screen.1 };
+    if list.is_empty() && st.cfg.bar.is_mac() {
+        let all = overlay::arrange(st, sh, &mut ctx, None, None);
+        let beside = open.map(|w| {
+            let from = if *w == What::Widget(Island::Tray) {
+                rect((ctx.w - 420.0).max(0.0), 0.0, 28.0, views::menubar::H)
+            } else if matches!(w, What::Quick(_) | What::Home | What::Calendar | What::Weather | What::Widget(_)) {
+                rect(ctx.w - 80.0, 0.0, 60.0, views::menubar::H)
+            } else {
+                source(st, sh, ctx, w)
+            };
+            let p = Panel { what: w.clone(), monitor: ctx.monitor, from };
+            (overlay::place_of(st, sh, ctx, &p, None), p.what)
+        });
+        let (pw, ph) = ((screen.0 * scale) as u32, (screen.1 * scale) as u32);
+        let px = gfx.offscreen(pw, ph, scale, |p| {
+            match st.desktops.get(&ctx.monitor) {
+                Some(b) => p.image(b, p.area(), 0.0, 1.0),
+                None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x28437a)), (1.0, rgb(0x8e4c7c))], true),
+            }
+            // Top Menu Bar
+            let mb = rect(0.0, 0.0, ctx.w, views::menubar::H);
+            p.fill_gradient(mb, 0.0, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+            p.fill_gradient(mb, 0.0, &[(0.00, st.pal.sheen.0), (0.25, st.pal.sheen.0.alpha(st.pal.sheen.0.a * 0.28)), (1.00, st.pal.sheen.1.alpha(st.pal.sheen.1.a * 0.35))], false);
+            view(p, st, ctx, &What::MenuBar, mb, 0.0);
+            // Bottom Floating Dock
+            for (i, r) in &all {
+                let what = What::Island(*i);
+                glass(p, st, *r, views::radius(st, &what, (r.w, r.h)));
+                view(p, st, ctx, &what, *r, 0.0);
+            }
+            if let Some((r, what)) = &beside {
+                glass(p, st, *r, views::radius(st, what, (r.w, r.h)));
+                view(p, st, ctx, what, *r, scroll);
+            }
+        })?;
+        return Ok((pw, ph, px));
+    }
     let edge = st.cfg.bar.edge;
     let (mut all, mut beside) = (vec![], None);
     let (w, h) = match list.first() {
@@ -1013,6 +1133,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
             st.wins.push(os::wins::Win { hwnd: *w, title: title.into(), aumid: t.id.clone(), exe: String::new(), pid: 1, minimized: w % 4 == 3, monitor: 1 });
         }
     }
+    st.wins.push(os::wins::Win { hwnd: 99, title: "Project Roadmap.md — Notes".into(), aumid: "Notes".into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
+    st.owner.insert(99, "Notes".into());
     st.left_out = vec![("MSEdge".into(), Aside::ClickThrough), ("Notes".into(), Aside::Asked)];
     st.active = 21;
     st.opened = st.wins.iter().map(|w| w.hwnd).collect();
@@ -1102,6 +1224,45 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.can_hibernate = true;
     st.night = Some(true);
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
+    // Sample system tray icons so Menu Bar renders live tray icons + overflow chevron.
+    let tray_colors: &[(u32, &str)] = &[
+        (0x38bdf8, "Weather helper"),
+        (0x34d399, "Battery monitor"),
+        (0xa78bfa, "Audio switcher"),
+        (0xf472b6, "Screen recorder"),
+        (0xfbbf24, "Clipboard sync"),
+        (0x60a5fa, "Cloud drive"),
+        (0xfb7185, "Chat app"),
+        (0x4ade80, "VPN client"),
+        (0x818cf8, "Proxy tool"),
+        (0x2dd4bf, "Network meter"),
+        (0xf97316, "GPU monitor"),
+        (0xe879f9, "Steam"),
+    ];
+    for (idx, (hex, tip)) in tray_colors.iter().enumerate() {
+        let mut bgra = Vec::with_capacity(32 * 32 * 4);
+        let c = rgb(*hex);
+        let (r, g, b) = ((c.r * 255.0) as u8, (c.g * 255.0) as u8, (c.b * 255.0) as u8);
+        for y in 0..32i32 {
+            for x in 0..32i32 {
+                let dx = (x - 16).abs() as f32;
+                let dy = (y - 16).abs() as f32;
+                let d = (dx - 8.0).max(0.0).hypot((dy - 8.0).max(0.0)) + (dx - 8.0).max(dy - 8.0).min(0.0) - 5.0;
+                if d <= 0.0 {
+                    bgra.extend_from_slice(&[b, g, r, 255]);
+                } else {
+                    bgra.extend_from_slice(&[0, 0, 0, 0]);
+                }
+            }
+        }
+        let pix = Arc::new(Pixels { w: 32, h: 32, bgra });
+        st.icons.borrow_mut().insert(format!("tray:{idx}"), Some(Bitmap::new(32, 32, pix.bgra.clone())));
+        let mut icon = os::tray::Icon::default();
+        icon.tip = (*tip).into();
+        icon.pin_key = format!("demo:{idx}");
+        icon.image = Some(pix);
+        st.tray.push(icon);
+    }
     const GB: u64 = 1 << 30;
     let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
     let gpu = |id, name: &str, load, used, total, celsius| os::stats::Gpu { id, name: name.into(), load, used, total, celsius };

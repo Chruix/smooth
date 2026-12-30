@@ -31,12 +31,16 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Island(Island),
+    /// Full-width macOS top menu bar.
+    MenuBar,
     Home,
     /// The music card of Home on its own.
     Player,
     /// The whole month, which the clock can open.
     Calendar,
     Start,
+    /// macOS-style centered floating Spotlight search bar.
+    Spotlight,
     StartFolder(u32),
     Code,
     /// What was copied, to choose from.
@@ -74,6 +78,8 @@ pub enum Quick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
+    /// macOS-style system menu at the top-left of the menu bar.
+    Apple,
     App(String),
     /// An app with an icon for each window, and this one.
     One(String, isize),
@@ -241,6 +247,7 @@ pub enum Act {
     Open(What),
     Toggle(What),
     Close,
+    ClearSearch,
     App(String),
     /// Go to that second of the song.
     Seek(f64),
@@ -793,6 +800,8 @@ pub struct State {
     pub installed: bool,
     /// How far the settings were moved from the middle of the screen.
     pub settings_at: (f32, f32),
+    /// Which Top Menu Bar item currently owns an open menu or popover (for the active pill).
+    pub top_active: Option<What>,
 }
 
 /// A screen, as the settings list it.
@@ -972,6 +981,7 @@ impl State {
             autostart: false,
             installed: false,
             settings_at: (0.0, 0.0),
+            top_active: None,
         }
     }
     /// Whether things move, or are where they belong at once.
@@ -998,13 +1008,12 @@ impl State {
         }
         let look = &self.cfg.look;
         self.pal = Palette::new(dark, accent, look.tint);
-        let line = match look.border {
-            Border::Normal => return,
-            Border::Clear if dark => Color::WHITE.alpha(0.45),
-            Border::Clear => Color::BLACK.alpha(0.30),
-            Border::Off => Color::WHITE.alpha(0.0),
-        };
-        self.pal.rim = (line, line.alpha(line.a * 0.6));
+        match look.border {
+            Border::Normal => {}
+            Border::Clear if dark => self.pal.rim = (Color::WHITE.alpha(0.58), Color::WHITE.alpha(0.24)),
+            Border::Clear => self.pal.rim = (Color::WHITE.alpha(0.98), Color::WHITE.alpha(0.56)),
+            Border::Off => self.pal.rim = (Color::WHITE.alpha(0.0), Color::WHITE.alpha(0.0)),
+        }
     }
     pub fn today(&self) -> Date {
         Date::of(self.now)
@@ -1160,6 +1169,16 @@ impl State {
     }
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
+    }
+    /// The currently active desktop window's `(app_id, display_name)`, if any.
+    pub fn active_app(&self) -> Option<(String, String)> {
+        let win = self.wins.iter().find(|w| w.hwnd == self.active)?;
+        let id = self.owner.get(&win.hwnd).cloned().filter(|s| !s.is_empty()).unwrap_or_else(|| if !win.aumid.is_empty() { win.aumid.clone() } else { win.exe.clone() });
+        if id.is_empty() {
+            return None;
+        }
+        let name = self.app_name(&id);
+        (!name.is_empty()).then_some((id, name))
     }
     /// The profile of a browser that a button stands for, if it is one without a shortcut on the taskbar.
     pub fn profile(&self, id: &str) -> Option<&Profile> {
@@ -1502,6 +1521,7 @@ pub mod tests {
     use super::*;
     fn with(apps: Vec<os::apps::App>) -> State {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         st.apps = apps;
         st
     }
@@ -1566,6 +1586,7 @@ pub mod tests {
     #[test]
     fn a_second_screen_shows_what_is_on_it() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         (st.main, st.bars) = (1, vec![1, 2]);
         for (hwnd, id, monitor) in [(10, "a", 1), (11, "a", 2), (12, "b", 1)] {
             st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
@@ -1608,6 +1629,7 @@ pub mod tests {
     #[test]
     fn what_is_said_of_one_screen_counts_beside_others() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         let display = |monitor, key: &str| Display { monitor, key: key.into(), name: key.into() };
         st.displays = vec![display(1, "desk"), display(2, "tv")];
         st.cfg.bar.on_screen("tv", |s| (s.hide, s.without) = (Some(Hide::Always), vec![Island::Status]));
@@ -1621,6 +1643,7 @@ pub mod tests {
     #[test]
     fn the_calendar_turns_by_what_it_shows() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         st.day = Date::new(2026, 1, 31);
         assert_eq!(st.leaf(-1, false), Date::new(2026, 1, 24));
         assert_eq!([st.leaf(1, true), st.leaf(-2, true)], [Date::new(2026, 2, 28), Date::new(2025, 11, 30)]);
@@ -1637,6 +1660,7 @@ pub mod tests {
     #[test]
     fn a_stale_notification_click_cannot_open_a_different_toast() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         let note =
             |id| os::notify::Note { id, app: String::new(), aumid: String::new(), title: String::new(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
         st.notes.push(note(1));
@@ -1649,6 +1673,7 @@ pub mod tests {
     #[test]
     fn news_is_told_on_one_screen_or_on_all() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         let until = Instant::now() + Duration::from_secs(60);
         st.code = Some(Code { digits: "482913".into(), from: "Bank".into(), copied: false, until });
         assert_eq!([st.pill(1), st.pill(2)], [Pill::Code, Pill::Code]);
@@ -1670,6 +1695,7 @@ pub mod tests {
     #[test]
     fn news_is_in_the_pill_or_on_a_card() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         let note = os::notify::Note { id: 1, app: "a".into(), aumid: String::new(), title: "b".into(), body: String::new(), at: 0, face: None, click: None, source: None, tray: None, asks: false };
         st.toast = Some(Toast { note, until: Instant::now() + Duration::from_secs(60), to: To::Sender });
         assert!(st.pill(1) == Pill::Toast && st.card(1).is_none());
@@ -1728,6 +1754,7 @@ pub mod tests {
     #[test]
     fn the_pill_keeps_the_song_until_the_next_one() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         assert!(!st.between_songs(None, false));
         st.track = Some(track("a", true));
         let (paused, other) = (track("a", false), track("b", false));
@@ -1741,6 +1768,7 @@ pub mod tests {
     #[test]
     fn a_new_song_is_shown_for_a_moment_if_that_is_wanted() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         let song = |title: &str, playing| os::media::Track { title: title.into(), ..track("a", playing) };
         let (a, b) = (song("One", true), song("Two", true));
         assert!(st.song_news(Some(&a)).is_none(), "it was already playing when Smooth began");
@@ -1760,6 +1788,7 @@ pub mod tests {
     #[test]
     fn music_that_is_left_out_is_not_in_the_pill() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         st.track = Some(track("video", true));
         assert_eq!(st.pill(0), Pill::Media);
         st.cfg.pill.quiet = vec!["video".into()];
@@ -1772,6 +1801,7 @@ pub mod tests {
     #[test]
     fn music_paused_in_the_pill_stays_there() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         st.track = Some(track("player", false));
         st.events = vec![Event { title: "Dentist".into(), place: String::new(), start: st.now + 600, end: st.now + 1200, all_day: false, link: None }];
         assert!(matches!(st.pill(0), Pill::Next(..)));
@@ -1783,6 +1813,7 @@ pub mod tests {
     #[test]
     fn silent_music_gives_way_to_what_was_chosen() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         st.track = Some(track("player", false));
         let ago = |s| Instant::now().checked_sub(Duration::from_secs(s));
         st.silent = ago(400);
@@ -1839,6 +1870,7 @@ pub mod tests {
     #[test]
     fn a_pinned_profile_is_known_without_a_window() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         let p = |name: &str, icon: &str| Profile { app: "B".into(), name: name.into(), icon: icon.into(), command: "b.exe".into() };
         st.cfg.bar.profiles.insert("B.2".into(), p("Work", r"C:\2.ico"));
         assert_eq!(st.app_name("B.2"), "Work");
@@ -1849,8 +1881,18 @@ pub mod tests {
         assert!(st.icon("B.2").is_none() && st.wanted.borrow().contains("B"));
     }
     #[test]
+    fn border_clear_in_light_mode_is_white_specular() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: false, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.look.border = Border::Clear;
+        st.colour(false, smooth_core::color::rgb(0x0a84ff));
+        assert!(st.pal.rim.0.r > 0.9 && st.pal.rim.0.a > 0.9, "got {:?}", st.pal.rim.0);
+        st.colour(true, smooth_core::color::rgb(0x0a84ff));
+        assert!(st.pal.rim.0.r > 0.9 && st.pal.rim.0.a > 0.5, "got {:?}", st.pal.rim.0);
+    }
+    #[test]
     fn a_holiday_lasts_all_day() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         let d = Date::new(2026, 12, 24);
         assert_eq!(st.count(d, 3), 0);
         st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true, link: None }];
@@ -1865,6 +1907,7 @@ pub mod tests {
     #[test]
     fn the_pill_shows_events_of_your_own() {
         let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        st.cfg.alerts.card = Corner::Off;
         let d = Date::new(2026, 12, 24);
         let own = |title: &str, start| OwnEvent { title: title.into(), start };
         st.now = d.at(14 * 60 + 30);

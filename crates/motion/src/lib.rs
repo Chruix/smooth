@@ -196,6 +196,36 @@ impl Motion {
     pub fn popover(&self) -> Duration {
         self.time(140.0)
     }
+    /// Native macOS popover drop-in spring (Control Center, Home, Calendar, Tray).
+    pub fn popover_in(&self) -> Option<Spring> {
+        self.spring(24.0, 0.84)
+    }
+    pub fn popover_out(&self) -> Duration {
+        self.time(130.0)
+    }
+    /// Ultra-crisp macOS menu and switcher spring.
+    pub fn menu_in(&self) -> Option<Spring> {
+        self.spring(29.0, 0.88)
+    }
+    /// Snappy Spotlight expansion entrance spring.
+    pub fn spotlight_in(&self) -> Option<Spring> {
+        self.spring(26.0, 0.86)
+    }
+    /// Dreamy Launchpad zoom-fade entrance spring.
+    pub fn launchpad_in(&self) -> Option<Spring> {
+        self.spring(17.0, 0.90)
+    }
+    /// Smooth Control Center subpage push/pop slide spring.
+    pub fn subpage(&self) -> Option<Spring> {
+        self.spring(23.0, 0.90)
+    }
+    /// Smooth Top Menu Bar slide-down reveal spring.
+    pub fn menubar_slide(&self) -> Option<Spring> {
+        self.spring(21.0, 0.92)
+    }
+    pub fn menubar_hide(&self) -> Duration {
+        self.time(210.0)
+    }
     /// Coming over the edge of the screen. `near` is 1 at the pointer and falls to 0 far from it:
     /// what is close swings the most, so the bar looks fullest where the pointer is.
     pub fn emerge(&self, near: f32) -> Option<Spring> {
@@ -352,5 +382,19 @@ mod tests {
         assert_eq!(m.panel().unwrap().overshoot(), 0.0);
         assert_eq!(m.emerge(1.0).unwrap().overshoot(), 0.0);
         assert!(m.hop().is_zero());
+    }
+
+    #[test]
+    fn macos_presets_respect_calm_and_reduced() {
+        let calm = Motion { style: Style::Calm, ..Default::default() };
+        for s in [calm.popover_in(), calm.menu_in(), calm.spotlight_in(), calm.launchpad_in(), calm.subpage(), calm.menubar_slide()] {
+            assert_eq!(s.unwrap().overshoot(), 0.0);
+        }
+        let off = Motion { reduced: true, ..Default::default() };
+        for s in [off.popover_in(), off.menu_in(), off.spotlight_in(), off.launchpad_in(), off.subpage(), off.menubar_slide()] {
+            assert!(s.is_none());
+        }
+        assert!(off.popover_out().is_zero());
+        assert!(off.menubar_hide().is_zero());
     }
 }

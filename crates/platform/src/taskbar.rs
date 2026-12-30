@@ -431,8 +431,19 @@ impl Strip {
             let mut d = data(crate::util::hwnd(hwnd));
             d.uEdge = edge;
             d.rc = rc;
-            // No ABM_QUERYPOS: the bar's place is fixed, only the reservation matters.
-            unsafe { SHAppBarMessage(ABM_SETPOS, &mut d) };
+            unsafe {
+                // Follow Win32 AppBar dual-bar protocol: query available edge position first,
+                // then clamp thickness back to `deep` before committing ABM_SETPOS.
+                SHAppBarMessage(ABM_QUERYPOS, &mut d);
+                match edge {
+                    ABE_TOP => d.rc.bottom = d.rc.top + deep,
+                    ABE_BOTTOM => d.rc.top = d.rc.bottom - deep,
+                    ABE_LEFT => d.rc.right = d.rc.left + deep,
+                    ABE_RIGHT => d.rc.left = d.rc.right - deep,
+                    _ => {}
+                }
+                SHAppBarMessage(ABM_SETPOS, &mut d);
+            }
         });
     }
 }

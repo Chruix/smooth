@@ -203,10 +203,18 @@ pub enum Drawn {
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
+    /// Vertical Dock divider that shifts along with the macOS wave magnification.
+    Divider(Color),
     /// The mark of Start.
     Mark,
     /// The same as four plain squares.
     Squares,
+    /// macOS Launchpad 3×3 rounded grid.
+    Launchpad,
+    /// macOS glass squircle Trash tile.
+    Trash,
+    /// macOS minimized window thumbnail card with traffic-light dots and app icon badge.
+    MiniWindow(Option<Rc<Bitmap>>, String),
 }
 impl Drawn {
     /// Whether it is the sign of Start, which turns while that is open.
@@ -219,8 +227,16 @@ impl PartialEq for Drawn {
         match (self, o) {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
-            (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
-            (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) => true,
+            (Drawn::Dot(a), Drawn::Dot(b)) | (Drawn::Divider(a), Drawn::Divider(b)) => a == b,
+            (Drawn::Mark, Drawn::Mark) | (Drawn::Squares, Drawn::Squares) | (Drawn::Launchpad, Drawn::Launchpad) | (Drawn::Trash, Drawn::Trash) => true,
+            (Drawn::MiniWindow(a, na), Drawn::MiniWindow(b, nb)) => {
+                na == nb
+                    && match (a, b) {
+                        (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+                        (None, None) => true,
+                        _ => false,
+                    }
+            }
             _ => false,
         }
     }
@@ -413,20 +429,38 @@ impl<'a, 'p> Ui<'a, 'p> {
     fn draw_toggle(&self, r: Rect, pad: f32, on: bool) {
         let t = rect(r.right() - pad - 42.0, r.cy() - 12.0, 42.0, 24.0);
         if on {
-            self.p.fill(t, 12.0, self.c.accent);
+            if self.c.edge.is_some() {
+                self.p.fill(t, 12.0, self.c.accent);
+            } else {
+                self.p.fill_gradient(t, 12.0, &[(0.0, self.c.accent.mix(Color::WHITE, 0.14)), (1.0, self.c.accent)], false);
+            }
         } else {
             self.plate(t, 12.0, self.c.track);
         }
         let x = if on { t.right() - 12.0 } else { t.x + 12.0 };
+        if self.c.edge.is_none() {
+            self.p.circle(x, t.cy() + 0.75, 9.0, Color::BLACK.alpha(if self.c.dark { 0.32 } else { 0.18 }));
+        }
         self.p.circle(x, t.cy(), 8.5, if on { self.c.on_accent } else { self.c.dim });
     }
-    /// A thick slider with an icon inside.
+    /// A thick macOS Liquid Glass capsule slider with an icon inside and a crisp circular knob.
     pub fn slider(&mut self, r: Rect, value: f32, glyph: Option<char>, label: &str, slide: Slide) -> &mut Spot {
         let v = value.clamp(0.0, 1.0);
         let q = r.h / 2.0;
         self.plate(r, q, self.c.track);
         let fill = rect(r.x, r.y, (r.h + (r.w - r.h) * v).max(r.h), r.h);
-        self.p.fill(fill, q, self.c.accent);
+        if self.c.edge.is_some() {
+            self.p.fill(fill, q, self.c.accent);
+        } else {
+            self.p.fill_gradient(fill, q, &[(0.0, self.c.accent.mix(Color::WHITE, 0.12)), (1.0, self.c.accent)], false);
+        }
+        if self.c.edge.is_none() {
+            let knob_d = (r.h - 4.0).max(8.0);
+            let kx = r.x + q + (r.w - r.h) * v;
+            self.p.circle(kx, r.cy() + 1.0, knob_d / 2.0 + 0.4, Color::BLACK.alpha(0.24));
+            self.p.circle(kx, r.cy(), knob_d / 2.0, Color::WHITE);
+            self.p.stroke(rect(kx - knob_d / 2.0, r.cy() - knob_d / 2.0, knob_d, knob_d), knob_d / 2.0, 0.75, Color::BLACK.alpha(0.18));
+        }
         if let Some(gl) = glyph {
             self.p.icon(gl, rect(r.x, r.y, r.h, r.h), (r.h * 0.44).min(17.0), self.c.on_accent);
         }
@@ -586,7 +620,15 @@ fn plate(p: &Painter, c: &Palette, r: Rect, radius: f32, col: Color) {
             p.fill(r, radius, c.solid);
             p.stroke(r, radius, 1.0, e);
         }
-        None => p.fill(r, radius, col),
+        None => {
+            p.fill_gradient(r, radius, &[(0.0, col.alpha((col.a * 1.16).min(1.0))), (1.0, col.alpha(col.a * 0.86))], false);
+            let stops = if c.dark {
+                [(0.0, Color::WHITE.alpha(0.22)), (0.45, Color::WHITE.alpha(0.05)), (1.0, Color::WHITE.alpha(0.11))]
+            } else {
+                [(0.0, Color::WHITE.alpha(0.82)), (0.45, Color::WHITE.alpha(0.26)), (1.0, Color::WHITE.alpha(0.44))]
+            };
+            p.stroke_gradient(r.inset(0.35, 0.35), (radius - 0.35).max(0.0), 0.8, &stops, false);
+        }
     }
 }
 
@@ -601,6 +643,58 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Divider(col) => p.fill(rect(r.cx() - 0.5, r.y, 1.0, r.h), 0.5, *col),
+        Drawn::Launchpad => {
+            use smooth_core::color::rgb;
+            // Rounded translucent glass squircle backdrop + 3×3 colorful Launchpad tiles.
+            let q = r.h * 0.24;
+            p.fill(r, q, if c.dark { Color::WHITE.alpha(0.14) } else { Color::WHITE.alpha(0.72) });
+            p.stroke(r.inset(0.5, 0.5), (q - 0.5).max(0.0), 0.9, Color::WHITE.alpha(if c.dark { 0.34 } else { 0.85 }));
+            const TILES: [u32; 9] = [0xff5f57, 0xff9f0a, 0xffd60a, 0x30d158, 0x64d2ff, 0x0a84ff, 0x5e5ce6, 0xbf5af2, 0xff375f];
+            let pad = r.h * 0.20;
+            let gap = r.h * 0.08;
+            let cell = (r.h - 2.0 * pad - 2.0 * gap) / 3.0;
+            for (idx, hex) in TILES.iter().enumerate() {
+                let (cx, cy) = ((idx % 3) as f32, (idx / 3) as f32);
+                let tr = rect(r.x + pad + cx * (cell + gap), r.y + pad + cy * (cell + gap), cell, cell);
+                p.fill(tr, cell * 0.28, rgb(*hex));
+            }
+        }
+        Drawn::Trash => {
+            let q = r.h * 0.24;
+            p.fill(r, q, if c.dark { Color::WHITE.alpha(0.11) } else { Color::WHITE.alpha(0.58) });
+            p.stroke(r.inset(0.5, 0.5), (q - 0.5).max(0.0), 0.9, Color::WHITE.alpha(if c.dark { 0.26 } else { 0.72 }));
+            p.icon(g::DELETE, r, r.h * 0.52, if c.dark { Color::WHITE.alpha(0.88) } else { c.dim });
+        }
+        Drawn::MiniWindow(bmp, name) => {
+            use smooth_core::color::rgb;
+            let rad = r.h * 0.16;
+            let (top, bot, rim, bar_col, line_col) = if c.dark {
+                (rgb(0x2d3240).alpha(0.92), rgb(0x1b1e28).alpha(0.95), Color::WHITE.alpha(0.32), Color::WHITE.alpha(0.14), Color::WHITE.alpha(0.10))
+            } else {
+                (rgb(0xffffff).alpha(0.94), rgb(0xe8edf5).alpha(0.96), Color::WHITE.alpha(0.88), Color::BLACK.alpha(0.10), Color::BLACK.alpha(0.08))
+            };
+            p.fill_gradient(r, rad, &[(0.0, top), (1.0, bot)], false);
+            p.stroke(r.inset(0.5, 0.5), (rad - 0.5).max(0.0), 0.9, rim);
+            let th = (r.h * 0.24).max(8.0);
+            p.fill(rect(r.x + 1.0, r.y + th, r.w - 2.0, 0.6), 0.0, line_col);
+            let dot_r = (r.h * 0.055).clamp(1.6, 2.2);
+            let dot_y = r.y + th / 2.0;
+            for (idx, hex) in [0xff5f57u32, 0xffbd2e, 0x28c840].iter().enumerate() {
+                p.circle(r.x + 6.0 + idx as f32 * (dot_r * 2.8), dot_y, dot_r, rgb(*hex));
+            }
+            let bh = (r.h * 0.10).max(2.5);
+            let bx = r.x + 6.0;
+            let body_y = r.y + th + (r.h - th) * 0.24;
+            p.fill(rect(bx, body_y, (r.w - 14.0) * 0.72, bh), bh / 2.0, bar_col);
+            p.fill(rect(bx, body_y + bh * 2.0, (r.w - 14.0) * 0.50, bh), bh / 2.0, bar_col.alpha(bar_col.a * 0.65));
+            let b = (r.h * 0.48).round();
+            let br = rect(r.right() - b - 2.0, r.bottom() - b - 2.0, b, b);
+            match bmp {
+                Some(img) => p.image_fit(img, br, 1.0),
+                None => letter(p, c, name, br),
+            }
+        }
         // Four drops around a point, or four squares; the same in every language.
         Drawn::Mark | Drawn::Squares => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

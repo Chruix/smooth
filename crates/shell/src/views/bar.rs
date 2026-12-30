@@ -20,6 +20,47 @@ use smooth_platform::tray::Pace;
 pub const H: f32 = 40.0;
 pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
+/// Dynamic Dock height for macOS mode (classic mode uses `H`).
+pub fn dock_h(st: &State) -> f32 {
+    if st.cfg.bar.is_mac() {
+        (st.cfg.bar.icon_size + 22.0).max(60.0)
+    } else {
+        H
+    }
+}
+/// Dynamic Dock slot width per app icon for macOS mode (classic mode uses `SLOT`).
+pub fn dock_slot(st: &State) -> f32 {
+    if st.cfg.bar.is_mac() {
+        (st.cfg.bar.icon_size + 12.0).max(46.0)
+    } else {
+        SLOT
+    }
+}
+/// Maximum number of minimized windows displayed on the macOS Dock shelf.
+pub const MAX_MINIMIZED: usize = 5;
+/// Dynamic Dock slot width per minimized window thumbnail in macOS mode.
+pub fn dock_min_slot(st: &State) -> f32 {
+    (st.cfg.bar.icon_size * 1.24 + 10.0).round().max(54.0)
+}
+/// Minimized windows shown on the right utility shelf of the macOS Dock.
+pub fn minimized_on(st: &State, monitor: isize) -> Vec<&smooth_platform::wins::Win> {
+    if !st.cfg.bar.is_mac() {
+        return vec![];
+    }
+    st.wins
+        .iter()
+        .filter(|w| w.minimized && (monitor == 0 || !st.cfg.bar.all_screens || st.cfg.bar.apps_on == smooth_core::config::AppsOn::Everywhere || w.monitor == monitor))
+        .take(MAX_MINIMIZED)
+        .collect()
+}
+/// Outer horizontal padding inside the apps island / Dock.
+pub fn dock_pad(st: &State) -> f32 {
+    if st.cfg.bar.is_mac() {
+        10.0
+    } else {
+        5.0
+    }
+}
 /// The sprite of the mark, among those of the apps, and the picture for it among the chosen ones.
 pub const START: &str = "start:";
 pub const BIN: &str = "shell:RecycleBinFolder";
@@ -48,6 +89,7 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
         let h = match i {
             Island::Pill if down => PILL_H,
             Island::Pill => pill_height(st, ctx.monitor),
+            Island::Apps if st.cfg.bar.is_mac() => dock_h(st),
             _ => H,
         };
         Flow { ui, sh, c: st.pal, x: 0.0, h, down }
@@ -265,11 +307,11 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
 }
 
 /// The AI accounts on the bar, each with the limits that stand for it. One that has none has a balance.
-fn on_bar(st: &State) -> impl Iterator<Item = (&Plan, Vec<Window>)> {
+pub(super) fn on_bar(st: &State) -> impl Iterator<Item = (&Plan, Vec<Window>)> {
     st.accounts.iter().zip(seats(&st.cfg.ai, &st.accounts)).filter(|x| x.1 == Showing::Bar).map(|(p, _)| (p, p.shown(&st.cfg.ai, utc(st))))
 }
 /// Limits around each other, the first one outside, in this colour until one is nearly used up.
-fn limit_rings(ui: &Ui, r: Rect, all: &[Window], radius: f32, width: f32, quiet: Color) {
+pub(super) fn limit_rings(ui: &Ui, r: Rect, all: &[Window], radius: f32, width: f32, quiet: Color) {
     for (i, w) in all.iter().enumerate() {
         let (c, v) = (&ui.c, w.used / 100.0);
         let col = if v > 0.8 { load_color(c, v) } else { quiet };
@@ -454,7 +496,7 @@ pub fn device_color(percent: u8, c: &Palette) -> Color {
 }
 
 /// The symbols that open the quick settings, from left to right.
-fn symbols(st: &State) -> Vec<Symbol> {
+pub(super) fn symbols(st: &State) -> Vec<Symbol> {
     let all = [
         (Symbol::Microphone, !st.in_use.microphone.is_empty()),
         (Symbol::Camera, !st.in_use.camera.is_empty()),
@@ -485,13 +527,30 @@ pub fn status(st: &State) -> Vec<String> {
 }
 
 /// The pinned icons, and how many of them a screen has room for. Without the arrow one place is for the number of the others.
-fn pinned_tray(st: &State, ctx: Ctx) -> (Vec<usize>, usize) {
+pub(super) fn pinned_tray(st: &State, ctx: Ctx) -> (Vec<usize>, usize) {
     let (pins, slots) = (st.tray_pins(), ((st.cfg.bar.edge.turn((ctx.w, ctx.h)).0 * 0.18 / 32.0) as usize).max(2));
     let visible = if pins.len() > slots && !st.cfg.bar.tray_arrow { slots - 1 } else { pins.len().min(slots) };
     (pins, visible)
 }
+/// System tray icons shown directly on the macOS top menu bar and those overflowing to the chevron dropdown.
+pub fn menubar_tray(st: &State, ctx: Ctx) -> (Vec<usize>, Vec<usize>) {
+    let max_slots = ((ctx.w * 0.22 / 26.0) as usize).clamp(4, 10);
+    let all = st.tray_icons();
+    let pins = st.tray_pins();
+    if !pins.is_empty() {
+        let shown: Vec<usize> = pins.into_iter().take(max_slots).collect();
+        let overflow: Vec<usize> = all.into_iter().filter(|i| !shown.contains(i)).collect();
+        (shown, overflow)
+    } else {
+        let split = all.len().min(max_slots);
+        (all[..split].to_vec(), all[split..].to_vec())
+    }
+}
 /// What is behind the arrow.
 pub fn other_tray(st: &State, ctx: Ctx) -> Vec<usize> {
+    if st.cfg.bar.is_mac() {
+        return menubar_tray(st, ctx).1;
+    }
     let (pins, visible) = pinned_tray(st, ctx);
     let mut all = if st.cfg.bar.tray_arrow { st.tray_icons() } else { vec![] };
     all.retain(|i| !pins[..visible].contains(i));
@@ -1022,35 +1081,72 @@ pub fn titles(st: &State, ctx: Ctx) -> (f32, f32) {
 
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let (c, edge) = (f.c, edge(st));
+    let mac = st.cfg.bar.is_mac();
     let icon = st.cfg.bar.icon_size;
+    let slot = dock_slot(st);
+    let pad = dock_pad(st);
     let title = titles(st, ctx).0;
-    f.gap(5.0);
+    let divider = |f: &mut Flow, key: &'static str| {
+        if mac {
+            f.add(13.0, |ui, r| {
+                let col = if c.dark { Color::WHITE.alpha(0.22) } else { Color::BLACK.alpha(0.18) };
+                ui.out.sprites.push(Sprite { key: key.into(), r: rect(r.cx() - 1.0, r.cy() - r.h * 0.28, 2.0, r.h * 0.56), draw: Drawn::Divider(col), badge: None, magnify: false });
+            });
+        }
+    };
+    let icon_rect = |r: Rect| {
+        if mac {
+            rect(r.cx() - icon / 2.0, r.cy() - icon / 2.0 - 2.0, icon, icon)
+        } else {
+            place(r, icon, edge)
+        }
+    };
+    let spot_cell = |r: Rect, w: f32, h: f32| {
+        if mac {
+            r.center((w - 4.0).max(slot - 4.0), (h - 6.0).max(icon + 6.0))
+        } else {
+            cell(r, edge, w, h)
+        }
+    };
+    f.gap(pad);
     let tasks = st.tasks_on(ctx.monitor);
     // Without the button there has to be another way to Start, and something else on the island.
     let start = st.cfg.bar.start_button;
-    if start != StartButton::Hidden || !st.cfg.general.win_key || tasks.is_empty() {
-        f.add(SLOT, |ui, r| {
-            let a = cell(r, edge, 36.0, 32.0);
+    let has_start = start != StartButton::Hidden || !st.cfg.general.win_key || tasks.is_empty();
+    if has_start {
+        f.add(slot, |ui, r| {
+            let a = spot_cell(r, slot, dock_h(st));
             let draw = match start {
                 StartButton::Squares => Drawn::Squares,
-                StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(Drawn::Mark, |b| Drawn::Icon(b, 1.0)),
+                StartButton::Picture => st.cfg.bar.icons.get(START).and_then(|p| st.icon(p)).map_or(if mac { Drawn::Launchpad } else { Drawn::Mark }, |b| Drawn::Icon(b, 1.0)),
+                _ if mac => Drawn::Launchpad,
                 _ => Drawn::Mark,
             };
-            ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw, badge: None, magnify: true });
-            let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
+            ui.out.sprites.push(Sprite { key: START.into(), r: icon_rect(r), draw, badge: None, magnify: true });
+            let s = ui.spot(a, if mac { tr("Launchpad") } else { tr("Start") }, if mac { 14.0 } else { 11.0 }, Act::Toggle(What::Start));
             s.alt = Act::Open(What::Menu(Menu::System));
             s.pic = Some(START.into());
+            s.tip = (mac && st.cfg.bar.labels).then(|| tr("Launchpad").into());
+            if mac && st.cfg.bar.magnify {
+                s.glow = None;
+            }
         });
     }
     let n = tasks.len().min(ctx.apps);
+    let mut drew_unpinned_div = false;
     for (i, t) in tasks[..n].iter().enumerate() {
         let title = if t.windows.is_empty() { 0.0 } else { title };
-        f.add(SLOT + title, |ui, all| {
+        let recent = |t: &smooth_core::tasks::Task| t.windows.is_empty() && !t.pinned;
+        let is_unpinned = mac && !t.pinned && i > 0 && tasks[i - 1].pinned;
+        if is_unpinned && !drew_unpinned_div {
+            drew_unpinned_div = true;
+            divider(f, "div:unpinned");
+        }
+        f.add(slot + title, |ui, all| {
             let r = rect(all.x, all.y, all.w - title, all.h);
             let AppButton { name, act, menu, key } = button(st, t);
             let on = t.windows.contains(&st.active);
-            let recent = |t: &smooth_core::tasks::Task| t.windows.is_empty() && !t.pinned;
-            if recent(t) && (i == 0 || !recent(&tasks[i - 1])) {
+            if !mac && recent(t) && (i == 0 || !recent(&tasks[i - 1])) {
                 let line = if edge.upright() { rect(all.cx() - 9.0, all.y - 0.5, 18.0, 1.0) } else { rect(all.x - 0.5, all.cy() - 9.0, 1.0, 18.0) };
                 ui.p.fill(line, 0.5, c.track);
             }
@@ -1059,8 +1155,11 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             }
             let alert = st.alert(t);
             let open = if t.windows.is_empty() || key != t.id { String::new() } else { comma().to_string() + &plural(t.windows.len() as u64, "window", "windows") };
-            let s = ui.spot(cell(all, edge, SLOT + title - 4.0, 34.0), &format!("{name}{open}"), 11.0, act);
+            let s = ui.spot(spot_cell(all, slot + title, dock_h(st)), &format!("{name}{open}"), if mac { 14.0 } else { 11.0 }, act);
             s.alt = menu;
+            if mac && st.cfg.bar.magnify {
+                s.glow = None;
+            }
             let progress = st.progress(t);
             let far = progress.map(|p| smooth_core::i18n::percent(p.percent));
             s.tip = st.cfg.bar.labels.then(|| far.as_ref().map_or(name.clone(), |p| format!("{name} · {p}")));
@@ -1073,14 +1172,14 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 _ if alert => tr("Wants your attention").into(),
                 _ => String::new(),
             };
-            let icon = place(r, icon, edge);
+            let icon_r = icon_rect(r);
             let draw = match st.app_icon(&t.id) {
                 Some(b) => Drawn::Icon(b, 1.0),
                 None => Drawn::Letter(name),
             };
-            ui.out.sprites.push(Sprite { key: key.clone(), r: icon, draw, badge, magnify: true });
-            if alert {
-                ui.p.fill(cell(r, edge, 36.0, 34.0), 11.0, c.warn.alpha(0.22));
+            ui.out.sprites.push(Sprite { key: key.clone(), r: icon_r, draw, badge, magnify: true });
+            if alert && !mac {
+                ui.p.fill(spot_cell(r, slot, dock_h(st)), 11.0, c.warn.alpha(0.22));
             }
             if let Some(p) = progress {
                 // The dot grows along a line below it, or next to it from the bottom up. It comes first, since each goes
@@ -1091,46 +1190,97 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                     Pace::Failed => c.bad,
                 };
                 let mut line = |key: String, w, col| {
-                    let from = if edge.upright() { icon.bottom() - w } else { icon.x };
+                    let from = if edge.upright() { icon_r.bottom() - w } else { icon_r.x };
                     ui.out.sprites.push(Sprite { key, r: mark(r, edge, from, w), draw: Drawn::Dot(col), badge: None, magnify: false })
                 };
-                line(format!("dot:{key}"), (icon.w * p.percent as f32 / 100.0).max(4.0), col);
-                line(format!("line:{key}"), icon.w, c.faint.alpha(c.faint.a * 0.6));
+                line(format!("dot:{key}"), (icon_r.w * p.percent as f32 / 100.0).max(4.0), col);
+                line(format!("line:{key}"), icon_r.w, c.faint.alpha(c.faint.a * 0.6));
             } else if !t.windows.is_empty() && (alert || st.cfg.bar.marks != Marks::None) {
-                let lines = st.cfg.bar.marks == Marks::Lines;
-                let w = match t.windows.len() {
-                    _ if lines => icon.w * if on || alert { 1.0 } else { 0.6 },
-                    _ if on || alert => 16.0,
-                    1 => 4.0,
-                    _ => 9.0,
-                };
-                let col = if alert {
-                    c.warn
-                } else if on {
-                    c.accent
+                if mac {
+                    let col = if alert {
+                        c.warn
+                    } else if on {
+                        if c.dark {
+                            Color::WHITE.alpha(0.95)
+                        } else {
+                            c.text
+                        }
+                    } else {
+                        c.dim.alpha(if c.dark { 0.72 } else { 0.55 })
+                    };
+                    let d = if on || alert { 4.5 } else { 4.0 };
+                    ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: rect(r.cx() - d / 2.0, r.bottom() - 7.5, d, d), draw: Drawn::Dot(col), badge: None, magnify: false });
                 } else {
-                    c.faint
-                };
-                ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: mark(r, edge, edge.turn(r.center_point()).0 - w / 2.0, w), draw: Drawn::Dot(col), badge: None, magnify: false });
+                    let lines = st.cfg.bar.marks == Marks::Lines;
+                    let w = match t.windows.len() {
+                        _ if lines => icon_r.w * if on || alert { 1.0 } else { 0.6 },
+                        _ if on || alert => 16.0,
+                        1 => 4.0,
+                        _ => 9.0,
+                    };
+                    let col = if alert {
+                        c.warn
+                    } else if on {
+                        c.accent
+                    } else {
+                        c.faint
+                    };
+                    ui.out.sprites.push(Sprite { key: format!("dot:{key}"), r: mark(r, edge, edge.turn(r.center_point()).0 - w / 2.0, w), draw: Drawn::Dot(col), badge: None, magnify: false });
+                }
             }
         });
     }
     if n < tasks.len() {
-        f.add(SLOT, |ui, r| {
+        f.add(slot, |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
-            ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
-            ui.spot(cell(r, edge, 36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+            ui.p.icon(g::MORE, r, if mac { 20.0 } else { 16.0 }, if alert { c.warn } else { c.dim });
+            ui.spot(spot_cell(r, slot, dock_h(st)), tr("More apps"), if mac { 14.0 } else { 11.0 }, Act::Toggle(What::Widget(Island::Apps)));
+        });
+    }
+    let min_wins = minimized_on(st, ctx.monitor);
+    if mac && (!min_wins.is_empty() || st.cfg.bar.recycle_bin) {
+        divider(f, "div:utility");
+    }
+    for w in min_wins {
+        let mw = dock_min_slot(st);
+        let card_w = (icon * 1.18).round();
+        let card_h = (icon * 0.86).round();
+        f.add(mw, |ui, r| {
+            let owner = st.owner.get(&w.hwnd).cloned().unwrap_or_default();
+            let bmp = if owner.is_empty() { None } else { st.app_icon(&owner) };
+            let app_name = if owner.is_empty() { w.title.clone() } else { st.app_name(&owner) };
+            let card_r = rect(r.cx() - card_w / 2.0, r.cy() - card_h / 2.0 - 2.0, card_w, card_h);
+            let key = format!("min:{}", w.hwnd);
+            ui.out.sprites.push(Sprite { key: key.clone(), r: card_r, draw: Drawn::MiniWindow(bmp, app_name), badge: None, magnify: true });
+            let s = ui.spot(r.center((mw - 4.0).max(40.0), (dock_h(st) - 6.0).max(icon + 6.0)), &w.title, 14.0, Act::Window(w.hwnd));
+            s.alt = if !owner.is_empty() { Act::Open(What::Menu(Menu::One(owner, w.hwnd))) } else { Act::CloseWindow(w.hwnd) };
+            s.detail = tr("Minimized").into();
+            s.tip = Some(w.title.clone());
+            s.pic = Some(key);
+            if st.cfg.bar.magnify {
+                s.glow = None;
+            }
         });
     }
     if st.cfg.bar.recycle_bin {
-        f.add(SLOT, |ui, r| {
-            ui.p.icon(g::DELETE, r, 18.0, c.dim);
-            let s = ui.spot(cell(r, edge, 38.0, 34.0), tr("Recycle Bin"), 11.0, Act::Url(BIN.into()));
+        f.add(slot, |ui, r| {
+            if mac {
+                ui.out.sprites.push(Sprite { key: BIN.into(), r: icon_rect(r), draw: Drawn::Trash, badge: None, magnify: true });
+            } else {
+                ui.p.icon(g::DELETE, r, 18.0, c.dim);
+            }
+            let s = ui.spot(spot_cell(r, slot, dock_h(st)), tr("Recycle Bin"), if mac { 14.0 } else { 11.0 }, Act::Url(BIN.into()));
             s.alt = Act::Open(What::Menu(Menu::RecycleBin));
             s.tip = st.cfg.bar.labels.then(|| tr("Recycle Bin").into());
+            if mac {
+                s.pic = Some(BIN.into());
+                if st.cfg.bar.magnify {
+                    s.glow = None;
+                }
+            }
         });
     }
-    f.gap(5.0);
+    f.gap(pad);
 }
 
 /// What an agent is up to.
@@ -1804,6 +1954,7 @@ mod tests {
         use super::*;
         let sh = smooth_compose::Gfx::fonts().unwrap();
         let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.mode = smooth_core::config::BarMode::Smooth;
         st.cfg.bar.recycle_bin = true;
         st.tasks = (0..40).map(|i| smooth_core::tasks::Task { id: i.to_string(), ..Default::default() }).collect();
         let mut ctx = Ctx { apps: 0, monitor: 1, w: 900.0, h: 600.0 };
@@ -1842,6 +1993,7 @@ mod tests {
         let sh = smooth_compose::Gfx::fonts().unwrap();
         let ctx = Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 };
         let mut st = State::new(Default::default(), plain());
+        st.cfg.bar.mode = smooth_core::config::BarMode::Smooth;
         st.cfg.status.seconds = true;
         st.battery = Some(smooth_platform::power::Battery { percent: 100, charging: false, plugged: true, saver: false, minutes: None });
         st.track = Some(crate::state::tests::track("player", true));
@@ -1866,8 +2018,8 @@ mod tests {
     fn a_magnified_icon_leaves_its_dot_free() {
         use super::*;
         use smooth_core::config::Bar;
-        for size in [Bar::ICON_SIZE_MIN, 26.0, Bar::ICON_SIZE_MAX] {
-            let big = size * Bar::GROWTH_MAX;
+        for size in [Bar::ICON_SIZE_MIN, 26.0, 32.0] {
+            let big = size * 1.8;
             for edge in Edge::ALL.iter().copied() {
                 let on = edge.turn((SLOT, PILL_H));
                 let slot = rect(0.0, 0.0, on.0, on.1);

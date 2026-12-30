@@ -436,6 +436,18 @@ impl<'a> Painter<'a> {
             unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
         }
     }
+    pub fn stroke_gradient(&self, a: Rect, radius: f32, width: f32, stops: &[(f32, Color)], horizontal: bool) {
+        let a = self.at(a).inset(width / 2.0, width / 2.0);
+        if a.w <= 0.0 || a.h <= 0.0 || !self.sees(a) {
+            return;
+        }
+        let q = (radius - width / 2.0).max(0.0).min(a.w / 2.0).min(a.h / 2.0);
+        let start = (a.x, a.y);
+        let end = if horizontal { (a.right(), a.y) } else { (a.x, a.bottom()) };
+        if let Some(b) = self.gradient(stops, start, end) {
+            unsafe { self.dc.DrawRoundedRectangle(&D2D1_ROUNDED_RECT { rect: r(a), radiusX: q, radiusY: q }, &b, width, None) }
+        }
+    }
     pub fn circle(&self, x: f32, y: f32, radius: f32, col: Color) {
         if let Some(b) = self.brush(col) {
             unsafe { self.dc.FillEllipse(&D2D1_ELLIPSE { point: v2(self.at_x(x), y), radiusX: radius, radiusY: radius }, &b) }

@@ -376,14 +376,82 @@ impl Lens {
         e.SetScalarParameter(h!("m"), max - 1.0)?;
         v.StartAnimation(h!("Scale"), &e)
     }
+    /// macOS Dock wave magnification: biweight Gaussian bell `(1 - t^2)^2` scale with its exact
+    /// monotonic analytic integral shifting neighbors apart so icons never collide at any magnification.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attach_wave(&self, holder: &Visual, wave: &Visual, reach: f32, max: f32, max_shift: f32, lift: f32, down: bool) -> Result<()> {
+        let c = wave.Compositor()?;
+        let d = if down { 'Y' } else { 'X' };
+        let delta = format!("(h.Offset.{d} + h.Size.{d} / 2 - l.x)");
+        let t = format!("Clamp(Abs({delta}) / r, 0, 1)");
+        let bell = format!("((1 - {t} * {t}) * (1 - {t} * {t}))");
+        let scale_expr = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("Vector3(1 + l.k * m * {bell}, 1 + l.k * m * {bell}, 1)")))?;
+        scale_expr.SetReferenceParameter(h!("l"), &self.props)?;
+        scale_expr.SetReferenceParameter(h!("h"), holder)?;
+        scale_expr.SetScalarParameter(h!("r"), reach)?;
+        scale_expr.SetScalarParameter(h!("m"), max - 1.0)?;
+        wave.StartAnimation(h!("Scale"), &scale_expr)?;
+        if max_shift != 0.0 || lift != 0.0 {
+            let dir = format!("({delta} >= 0 ? 1 : -1)");
+            let integ = format!("(({t} - 0.666667 * {t} * {t} * {t} + 0.2 * {t} * {t} * {t} * {t} * {t}) / 0.533333)");
+            let push = format!("(l.k * s * {dir} * {integ})");
+            let up = format!("(l.k * lift * {bell})");
+            let vec = if down { format!("Vector3({up}, {push}, 0)") } else { format!("Vector3({push}, {up}, 0)") };
+            let off_expr = c.CreateExpressionAnimationWithExpression(&HSTRING::from(vec))?;
+            off_expr.SetReferenceParameter(h!("l"), &self.props)?;
+            off_expr.SetReferenceParameter(h!("h"), holder)?;
+            off_expr.SetScalarParameter(h!("r"), reach)?;
+            off_expr.SetScalarParameter(h!("s"), max_shift)?;
+            off_expr.SetScalarParameter(h!("lift"), lift)?;
+            wave.StartAnimation(h!("Offset"), &off_expr)?;
+        }
+        Ok(())
+    }
+    /// Shift a non-scaling Dock element (running dot or vertical divider) using the exact same
+    /// monotonic integral displacement so it stays glued under its icon/gap during wave magnification.
+    pub fn attach_shift(&self, holder: &Visual, target: &Visual, reach: f32, max_shift: f32, down: bool) -> Result<()> {
+        let c = target.Compositor()?;
+        let d = if down { 'Y' } else { 'X' };
+        let delta = format!("(h.Offset.{d} + h.Size.{d} / 2 - l.x)");
+        let t = format!("Clamp(Abs({delta}) / r, 0, 1)");
+        let dir = format!("({delta} >= 0 ? 1 : -1)");
+        let integ = format!("(({t} - 0.666667 * {t} * {t} * {t} + 0.2 * {t} * {t} * {t} * {t} * {t}) / 0.533333)");
+        let push = format!("(l.k * s * {dir} * {integ})");
+        let vec = if down { format!("Vector3(0, {push}, 0)") } else { format!("Vector3({push}, 0, 0)") };
+        let off_expr = c.CreateExpressionAnimationWithExpression(&HSTRING::from(vec))?;
+        off_expr.SetReferenceParameter(h!("l"), &self.props)?;
+        off_expr.SetReferenceParameter(h!("h"), holder)?;
+        off_expr.SetScalarParameter(h!("r"), reach)?;
+        off_expr.SetScalarParameter(h!("s"), max_shift)?;
+        target.StartAnimation(h!("Offset"), &off_expr)
+    }
+    /// Expand the Dock glass capsule smoothly on left/right ends to match the monotonic wave integral
+    /// plus edge icon half-growth so outer icons never spill past the glass pill.
+    pub fn attach_dock_glass(&self, glass_props: &CompositionPropertySet, reach: f32, max_shift: f32, edge_grow: f32, x_left: f32, x_right: f32) -> Result<()> {
+        let c = glass_props.Compositor()?;
+        let make = |edge_expr: &str, name: &HSTRING| -> Result<()> {
+            let t = format!("Clamp(({edge_expr}) / r, 0, 1)");
+            let integ = format!("(({t} - 0.666667 * {t} * {t} * {t} + 0.2 * {t} * {t} * {t} * {t} * {t}) / 0.533333)");
+            let bell = format!("((1 - {t} * {t}) * (1 - {t} * {t}))");
+            let e = c.CreateExpressionAnimationWithExpression(&HSTRING::from(format!("l.k * (s * {integ} + eg * {bell})")))?;
+            e.SetReferenceParameter(h!("l"), &self.props)?;
+            e.SetScalarParameter(h!("r"), reach)?;
+            e.SetScalarParameter(h!("s"), max_shift)?;
+            e.SetScalarParameter(h!("eg"), edge_grow)?;
+            glass_props.StartAnimation(name, &e)
+        };
+        make(&format!("l.x - {x_left}"), h!("ex_l"))?;
+        make(&format!("{x_right} - l.x"), h!("ex_r"))
+    }
     pub fn follow(&self, x: f32) -> Result<()> {
         self.props.InsertScalar(h!("x"), x)
     }
     /// 1 while the pointer is over the bar, 0 otherwise.
     pub fn strength(&self, k: f32, time: Duration) -> Result<()> {
         let c = self.props.Compositor()?;
+        let ease = c.CreateCubicBezierEasingFunction(Vector2 { X: 0.22, Y: 1.0 }, Vector2 { X: 0.36, Y: 1.0 })?;
         let a = c.CreateScalarKeyFrameAnimation()?;
-        a.InsertKeyFrame(1.0, k)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, k, &ease)?;
         a.SetDuration(span(time.max(Duration::from_millis(1))))?;
         self.props.StartAnimation(h!("k"), &a)
     }

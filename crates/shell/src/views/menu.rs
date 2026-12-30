@@ -49,6 +49,20 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
     let says = |glyph, label| Some(Item { glyph, label, act: Act::None, bad: false });
     match m {
+        Menu::Apple => vec![
+            i(g::INFO, tr("About Smooth"), Act::Open(What::Settings(Page::About))),
+            None,
+            i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
+            i(g::SLIDERS, tr("Windows settings"), Act::Url("ms-settings:".into())),
+            None,
+            i(g::MOON, tr("Sleep"), Act::Session(Session::Sleep)),
+            i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
+            i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
+            None,
+            i(g::LOCK, tr("Lock"), Act::Session(Session::Lock)),
+            i(g::SIGN_OUT, tr("Sign out"), Act::Session(Session::SignOut)),
+            i(g::CLOSE, tr("Quit"), Act::Quit),
+        ],
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
             let windows = st.windows_on(id, ctx.monitor).len();

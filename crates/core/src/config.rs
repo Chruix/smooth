@@ -19,6 +19,10 @@ macro_rules! choice {
 }
 
 choice!(
+    /// Shell layout: `Mac` (top Menu Bar + bottom Dock) or `Smooth` (single-edge islands bar).
+    BarMode { Mac, Smooth }
+);
+choice!(
     /// Where on the screen the bar is. At the left and the right it stands upright.
     Edge { Bottom, Top, Left, Right }
 );
@@ -58,6 +62,10 @@ choice!(
 choice!(
     /// Where Alt+Tab opens.
     SwitcherAt { Middle, Bar }
+);
+choice!(
+    /// How Alt+Tab presents open windows.
+    SwitcherStyle { Auto, Strip, Grid }
 );
 choice!(
     /// When the bar leaves by itself.
@@ -436,6 +444,7 @@ pub struct General {
 #[serde(default)]
 pub struct Switcher {
     pub place: SwitcherAt,
+    pub style: SwitcherStyle,
     /// Pointing at a window does not choose it.
     pub by_click: bool,
     /// Leave out the windows on other screens.
@@ -456,6 +465,8 @@ pub struct Look {
     /// How round the corners of islands and panels are, in per cent. At 0 they are square.
     pub corners: f32,
     pub border: Border,
+    /// Interactive radial light sheen following the pointer across glass surfaces.
+    pub glint: bool,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
@@ -470,6 +481,7 @@ pub struct Look {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bar {
+    pub mode: BarMode,
     pub edge: Edge,
     /// The islands in the middle, and those at the two ends of the screen, each from left to right. None is there twice.
     pub order: Vec<Island>,
@@ -485,6 +497,8 @@ pub struct Bar {
     /// Open panels beside the bar without moving its islands.
     pub floating_panels: bool,
     pub hide: Hide,
+    /// When the top macOS menu bar hides by itself.
+    pub menu_bar_hide: Hide,
     /// The edge lights up under the pointer that calls the bar.
     pub edge_glow: bool,
     /// A thin line stays at the edge while the bar is hidden.
@@ -765,9 +779,9 @@ impl Bar {
         }
         self.tray_hidden.retain(|k| !self.tray_pins.contains(k));
         self.distance = if self.distance.is_finite() { self.distance.clamp(0.0, Bar::DISTANCE_MAX).round() } else { 8.0 };
-        self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.4 };
+        self.growth = if self.growth.is_finite() { self.growth.clamp(Bar::GROWTH_MIN, Bar::GROWTH_MAX) } else { 1.5 };
         self.recent = self.recent.min(Bar::RECENT_MAX);
-        self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
+        self.icon_size = if self.icon_size.is_finite() { self.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 40.0 };
     }
 }
 
@@ -824,11 +838,14 @@ impl Profile {
 impl Bar {
     pub const DISTANCE_MAX: f32 = 24.0;
     pub const ICON_SIZE_MIN: f32 = 16.0;
-    pub const ICON_SIZE_MAX: f32 = 32.0;
+    pub const ICON_SIZE_MAX: f32 = 56.0;
     pub const GROWTH_MIN: f32 = 1.1;
-    pub const GROWTH_MAX: f32 = 1.8;
+    pub const GROWTH_MAX: f32 = 2.0;
     pub const RECENT_MAX: u8 = 5;
 
+    pub fn is_mac(&self) -> bool {
+        self.mode == BarMode::Mac
+    }
     /// Whether panels open beside the bar and leave the islands where they are. Next to an upright one they always do: most
     /// are so high that hardly an island would keep its place.
     pub fn floats(&self) -> bool {
@@ -836,7 +853,11 @@ impl Bar {
     }
     /// How far an icon really grows: big ones have less room before they lie on their neighbours.
     pub fn grows(&self) -> f32 {
-        self.growth.min(47.0 / self.icon_size)
+        if self.is_mac() {
+            self.growth
+        } else {
+            self.growth.min(47.0 / self.icon_size)
+        }
     }
 }
 
@@ -1111,10 +1132,11 @@ impl Default for Look {
         Self {
             theme: Theme::Auto,
             glass: Glass::Live,
-            tint: 0.62,
+            tint: 0.28,
             shadows: 100.0,
             corners: 100.0,
-            border: Border::Normal,
+            border: Border::Clear,
+            glint: true,
             accent: String::new(),
             font: String::new(),
             animations: Animations::Windows,
@@ -1130,6 +1152,7 @@ impl Default for Bar {
     fn default() -> Self {
         use Island::*;
         Self {
+            mode: BarMode::Mac,
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
             left: vec![],
@@ -1138,31 +1161,32 @@ impl Default for Bar {
             all_screens: true,
             screens: BTreeMap::new(),
             apps_on: AppsOn::Everywhere,
-            floating_panels: false,
+            floating_panels: true,
             hide: Hide::Never,
+            menu_bar_hide: Hide::Never,
             edge_glow: true,
             line: false,
             on_alert: false,
             reserve_space: true,
             distance: 8.0,
             backing: Backing::Off,
-            icon_size: 26.0,
+            icon_size: 40.0,
             magnify: true,
-            growth: 1.4,
+            growth: 1.5,
             hop: true,
-            round_icons: false,
-            recycle_bin: false,
+            round_icons: true,
+            recycle_bin: true,
             middle_click_closes: false,
             several: Several::Next,
             wheel: Wheel::Nothing,
             marks: Marks::Dots,
-            recent: 0,
+            recent: 3,
             titles: false,
             labels: true,
             jumps: true,
             badges: true,
             previews: Previews::Always,
-            peek: false,
+            peek: true,
             meters: Meters::Full,
             disk: DiskShows::Free,
             drive: String::new(),
@@ -1250,7 +1274,7 @@ impl Default for SearchCfg {
             files: true,
             everything: false,
             windows_start: false,
-            start_at: StartAt::Pill,
+            start_at: StartAt::Middle,
             start_size: StartSize::Normal,
             pinned: true,
             recent: true,
@@ -1280,8 +1304,8 @@ impl Default for Alerts {
             do_not_disturb: false,
             quiet_shared: true,
             in_pill: true,
-            card: Corner::Off,
-            only_ours: false,
+            card: Corner::TopRight,
+            only_ours: true,
             flashing: false,
             screen: TellOn::All,
             codes: true,
@@ -1419,7 +1443,7 @@ impl Config {
         if let Some(pins) = &mut self.bar.start_pins {
             pins.repair();
         }
-        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.3, 0.95) } else { 0.62 };
+        self.look.tint = if self.look.tint.is_finite() { self.look.tint.clamp(0.15, 0.95) } else { 0.36 };
         for part in [&mut self.look.shadows, &mut self.look.corners] {
             *part = if part.is_finite() { part.clamp(0.0, 100.0).round() } else { 100.0 };
         }
@@ -1630,8 +1654,8 @@ mod tests {
         c.bar.pins = Some(vec!["a".into()]);
         c.bar.always_show.push("chat".into());
         c.bar.profiles.insert("a".into(), Profile { name: "Work".into(), command: "\"C:\\b.exe\" --profile=2".into(), ..Default::default() });
-        assert!(!Config::parse("[bar]\nall_screens = false").bar.floating_panels);
-        c.bar.floating_panels = true;
+        assert!(Config::parse("[bar]\nall_screens = false").bar.floating_panels);
+        c.bar.floating_panels = false;
         assert!(!c.bar.order.contains(&Island::ShowDesktop));
         c.bar.order.push(Island::ShowDesktop);
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
@@ -1845,7 +1869,7 @@ mod tests {
     #[test]
     fn one_bad_value_costs_one_value() {
         let c = Config::parse("[look]\ntint = \"lots\"\nglass = \"solid\"\n[general]\nname = \"Ola\"\nsize = \"gigantic\"\n[bar]\norder = [\"cpu\", \"cpu\"]\n");
-        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.62, "Ola", 100.0));
+        assert_eq!((c.look.glass, c.look.tint, c.general.name.as_str(), c.general.size), (Glass::Solid, 0.28, "Ola", 100.0));
         for must in [Island::Pill, Island::Apps, Island::Status] {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }

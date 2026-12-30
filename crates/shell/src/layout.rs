@@ -11,9 +11,18 @@ use std::cmp::Ordering;
 pub const GAP: f32 = 8.0;
 /// How far panels stay from the edges of the screen at least.
 const MARGIN: f32 = 8.0;
-/// How deep the strip is that is kept free for the bar.
+/// Height reserved at the top for the macOS menu bar (0 in classic mode).
+pub fn menu_bar_height(st: &State) -> f32 {
+    if st.cfg.bar.is_mac() {
+        crate::views::menubar::H
+    } else {
+        0.0
+    }
+}
+/// How deep the strip is that is kept free for the bottom bar / Dock.
 pub fn strip(st: &State) -> f32 {
-    st.cfg.bar.distance + bar::PILL_H + 4.0
+    let h = if st.cfg.bar.is_mac() { bar::dock_h(st) } else { bar::PILL_H };
+    st.cfg.bar.distance + h + 4.0
 }
 
 /// Are there apps the bar of a screen has no room for?
@@ -37,6 +46,27 @@ pub fn mirrored(st: &State) -> bool {
 /// upright bar there is room enough without that.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let bar = &st.cfg.bar;
+    if bar.is_mac() {
+        let margin = bar.distance;
+        let slot = bar::dock_slot(st);
+        let pad = bar::dock_pad(st);
+        let tasks = st.tasks_on(ctx.monitor);
+        let n = tasks.len();
+        let has_start = bar.start_button != smooth_core::config::StartButton::Hidden || !st.cfg.general.win_key || tasks.is_empty();
+        let fixed_slots = has_start as usize + bar.recycle_bin as usize;
+        let has_unpinned_div = tasks.iter().any(|t| t.pinned) && tasks.iter().any(|t| !t.pinned);
+        let min_wins = bar::minimized_on(st, ctx.monitor).len();
+        let has_utility = min_wins > 0 || bar.recycle_bin;
+        let divs = has_unpinned_div as usize + has_utility as usize;
+        let extra = 2.0 * pad + fixed_slots as f32 * slot + min_wins as f32 * bar::dock_min_slot(st) + divs as f32 * 13.0;
+        let room = ctx.w - margin * 2.0;
+        ctx.apps = fit_apps(n, slot, extra, room);
+        let w = bar::size(st, sh, *ctx, Island::Apps).0;
+        let h = bar::dock_h(st);
+        let x = ((ctx.w - w) / 2.0).round().clamp(margin, (ctx.w - w - margin).max(margin));
+        let r = rect(x, ctx.h - margin - h, w, h);
+        return vec![(Island::Apps, if mirrored(st) { r.mirror(ctx.w) } else { r })];
+    }
     let (edge, margin) = (bar.edge, bar.distance);
     let (width, grown) = (edge.turn((ctx.w, ctx.h)).0, grown.filter(|_| !edge.upright()));
     let order: Vec<_> = st.islands_on(ctx.monitor).collect();
@@ -132,11 +162,20 @@ fn lay_pill(st: &State, sh: &Shared, ctx: Ctx, all: &mut Vec<(Island, Rect)>) {
 
 /// How far from the edge a floating panel starts. Keeps the whole row clear, even when a notification makes the pill taller.
 fn inset(st: &State, monitor: isize) -> f32 {
-    let pill = if st.cfg.bar.edge.upright() { bar::PILL_H } else { bar::pill_height(st, monitor) };
+    let pill = if st.cfg.bar.is_mac() {
+        bar::dock_h(st)
+    } else if st.cfg.bar.edge.upright() {
+        bar::PILL_H
+    } else {
+        bar::pill_height(st, monitor)
+    };
     st.cfg.bar.distance + pill + if st.cfg.bar.magnify { 16.0 } else { 10.0 }
 }
 /// How tall a panel of an island can be.
 pub fn room(st: &State, ctx: Ctx) -> f32 {
+    if st.cfg.bar.is_mac() {
+        return ctx.h - menu_bar_height(st) - inset(st, ctx.monitor) - MARGIN;
+    }
     // Beside an upright bar it has all of the height.
     let over_the_bar = st.cfg.bar.floating_panels && !st.cfg.bar.edge.upright();
     ctx.h - if over_the_bar { inset(st, ctx.monitor) + MARGIN } else { 24.0 }
@@ -210,15 +249,36 @@ pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     edge.place((ctx.w, ctx.h), Seat { at, len, off: inset, deep })
 }
 
+/// Places a panel cleanly below the top macOS menu bar, aligned to its anchor button.
+pub fn below_menu_bar(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
+    let top = menu_bar_height(st) + MARGIN;
+    let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
+    let h = size.1.min((ctx.h - top - strip(st) - MARGIN).max(1.0));
+    let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
+    rect(x.round(), top.round(), w, h)
+}
+
 /// A panel of size `s` that floats next to `from`, away from the edge.
 pub fn above(st: &State, ctx: Ctx, from: Rect, s: (f32, f32), gap: f32) -> Rect {
-    let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
+    let (edge, screen) = (if st.cfg.bar.is_mac() { Edge::Bottom } else { st.cfg.bar.edge }, (ctx.w, ctx.h));
+    let min_h = if st.cfg.bar.is_mac() { bar::dock_h(st) } else { bar::PILL_H };
     let (from, (len, deep)) = (edge.seat(screen, from), edge.turn(s));
-    let off = from.far().max(st.cfg.bar.distance + bar::PILL_H - 3.0) + gap;
+    let off = from.far().max(st.cfg.bar.distance + min_h - 3.0) + gap;
     within(ctx, edge.place(screen, Seat { at: from.middle() - len / 2.0, len, off, deep }))
 }
 /// A menu at a point: beside the pointer, where one reads on, or next to the bar, never off the screen.
 pub fn at(st: &State, ctx: Ctx, x: f32, y: f32, s: (f32, f32)) -> Rect {
+    if st.cfg.bar.is_mac() {
+        let mh = menu_bar_height(st);
+        if y <= mh + 4.0 {
+            return within(ctx, rect(if st.rtl { x - s.0 } else { x }, mh + 4.0, s.0, s.1));
+        }
+        if ctx.h - y < strip(st) {
+            let from = Edge::Bottom.place((ctx.w, ctx.h), Seat { at: x, off: strip(st), ..Default::default() });
+            return above(st, ctx, from, s, 4.0);
+        }
+        return within(ctx, rect(if st.rtl { x - s.0 } else { x }, if y + s.1 > ctx.h - MARGIN { y - s.1 } else { y }, s.0, s.1));
+    }
     let (edge, screen) = (st.cfg.bar.edge, (ctx.w, ctx.h));
     let point = edge.seat(screen, rect(x, y, 0.0, 0.0));
     if point.off < strip(st) {
@@ -237,7 +297,18 @@ pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32)) -> Rect {
     let top = matches!(c, Corner::TopLeft | Corner::TopRight);
     let far = |edge: Edge| if st.cfg.bar.edge == edge { strip(st) + MARGIN } else { MARGIN };
     let x = if left { far(Edge::Left) } else { ctx.w - s.0 - far(Edge::Right) };
-    rect(x, if top { far(Edge::Top) } else { ctx.h - s.1 - far(Edge::Bottom) }, s.0, s.1)
+    let y = if top {
+        if st.cfg.bar.is_mac() {
+            menu_bar_height(st) + 12.0
+        } else {
+            far(Edge::Top)
+        }
+    } else if st.cfg.bar.is_mac() {
+        ctx.h - s.1 - strip(st) - MARGIN
+    } else {
+        ctx.h - s.1 - far(Edge::Bottom)
+    };
+    rect(x, y, s.0, s.1)
 }
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
@@ -259,7 +330,12 @@ mod tests {
     use smooth_platform::stats::{Disk, Stats};
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
-        (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
+        let mut st = State::new(Default::default(), look);
+        st.cfg.bar.mode = smooth_core::config::BarMode::Smooth;
+        st.cfg.bar.floating_panels = false;
+        st.cfg.bar.recycle_bin = false;
+        st.cfg.bar.icon_size = 26.0;
+        (Ctx { apps: 0, monitor: 0, w, h }, st)
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
@@ -741,5 +817,35 @@ mod tests {
                 assert_eq!(strip(&st) - pill.far(), 4.0, "the windows end just above it");
             }
         }
+    }
+    #[test]
+    fn mac_mode_places_dock_centered_and_anchors_panels_and_menus() {
+        let sh = shared();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        assert!(st.cfg.bar.is_mac());
+        let mut ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        st.tasks = (0..6).map(|i| smooth_core::tasks::Task { id: format!("app{i}"), windows: if i < 2 { vec![i as isize + 1] } else { vec![] }, pinned: i < 4 }).collect();
+        let all = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].0, Island::Apps);
+        let dock = all[0].1;
+        assert!((dock.cx() - ctx.w / 2.0).abs() <= 1.0, "dock centered: {dock:?}");
+        assert!((dock.bottom() - (ctx.h - st.cfg.bar.distance)).abs() <= 0.5, "dock bottom: {dock:?}");
+        assert_eq!(dock.h, bar::dock_h(&st));
+        // Panels anchored below menu bar stay below H + MARGIN and clamped horizontally.
+        let cc = below_menu_bar(&st, ctx, rect(1840.0, 0.0, 28.0, 24.0), (384.0, 500.0));
+        assert_eq!(cc.y, menu_bar_height(&st) + MARGIN);
+        assert_eq!(cc.right(), ctx.w - MARGIN);
+        // Corners clear both top menu bar and bottom Dock.
+        let tr_card = corner(&st, ctx, Corner::TopRight, (360.0, 90.0));
+        assert!(tr_card.y >= menu_bar_height(&st) + MARGIN);
+        let br_card = corner(&st, ctx, Corner::BottomRight, (360.0, 90.0));
+        assert!(br_card.bottom() <= ctx.h - strip(&st) - MARGIN);
+        // Context menus drop down from the top menu bar and rise above the bottom Dock.
+        let apple_menu = at(&st, ctx, 20.0, 12.0, (220.0, 320.0));
+        assert!(apple_menu.y >= menu_bar_height(&st) + 4.0);
+        let dock_menu = at(&st, ctx, 960.0, ctx.h - 20.0, (220.0, 320.0));
+        assert!(dock_menu.bottom() <= ctx.h - strip(&st));
     }
 }

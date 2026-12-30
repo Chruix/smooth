@@ -132,11 +132,83 @@ pub fn middle(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(m.x, top.min(ctx.h - s.1 - 12.0).max(12.0), s.0, s.1)
 }
 
+const SPOTLIGHT_BAR_H: f32 = 58.0;
+const SPOTLIGHT_W: f32 = 680.0;
+
+/// Compact floating macOS Spotlight bar size, expanding smoothly downward when searching.
+pub fn spotlight_size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let w = SPOTLIGHT_W.min(ctx.w - 32.0);
+    if !searching(st) {
+        return (w, SPOTLIGHT_BAR_H);
+    }
+    let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
+    let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
+    let max_h = (ctx.h - crate::layout::menu_bar_height(st) - crate::layout::strip(st) - 36.0).max(220.0);
+    (w, (SPOTLIGHT_BAR_H + 1.0 + 12.0 + list + 12.0 + 20.0 + 14.0).min(max_h))
+}
+
+/// Centered Spotlight position (~22% from top of screen), keeping the search bar stationary as results expand.
+pub fn spotlight_rect(st: &State, ctx: Ctx, s: (f32, f32)) -> Rect {
+    let x = ((ctx.w - s.0) / 2.0).round().max(16.0);
+    let ideal_y = (ctx.h * 0.22).round().max(crate::layout::menu_bar_height(st) + 28.0);
+    let max_y = (ctx.h - crate::layout::strip(st) - 12.0 - s.1).max(crate::layout::menu_bar_height(st) + 12.0);
+    rect(x, ideal_y.min(max_y).round(), s.0, s.1)
+}
+
+/// Compact macOS Spotlight floating search bar and expandable 2-column results panel.
+pub fn draw_spotlight(ui: &mut Ui) {
+    let (st, c) = (ui.st, ui.c);
+    let mut a = ui.p.area();
+    let mut top = a.cut_top(SPOTLIGHT_BAR_H);
+    top.cut_left(14.0);
+    ui.p.icon(g::SEARCH, top.cut_left(30.0), 20.0, c.dim);
+    top.cut_left(8.0);
+    top.cut_right(14.0);
+    let esc_r = top.cut_right(36.0).center(34.0, 22.0);
+    ui.plate(esc_r, 6.0, c.track);
+    ui.center("Esc", esc_r, 11.0, 600, c.faint);
+    ui.spot(esc_r, tr("Close"), 6.0, Act::Close);
+    if searching(st) {
+        top.cut_right(6.0);
+        let clear_r = top.cut_right(22.0).center(20.0, 20.0);
+        ui.p.fill(clear_r, 10.0, if c.dark { Color::WHITE.alpha(0.16) } else { Color::BLACK.alpha(0.10) });
+        ui.p.icon(g::CLOSE, clear_r, 10.0, c.dim);
+        let cs = ui.spot(clear_r, tr("Clear"), 10.0, Act::ClearSearch);
+        cs.tip = Some(tr("Clear").into());
+    } else {
+        top.cut_right(6.0);
+        let lp = top.cut_right(34.0).center(32.0, 32.0);
+        ui.icon_button(lp, g::APPS, tr("Launchpad"), Act::Open(What::Start)).tip = Some(tr("Launchpad").into());
+    }
+    top.cut_right(8.0);
+    let s = ui.spot(top, tr("Spotlight"), 12.0, Act::Field(Field::Search));
+    s.role = Role::Field;
+    s.glow = None;
+    ui.edit(top, Field::Search, tr("Search apps, files and the web"), 19.0);
+    if searching(st) {
+        let div_col = if c.edge.is_some() {
+            c.text
+        } else if c.dark {
+            Color::WHITE.alpha(0.12)
+        } else {
+            Color::BLACK.alpha(0.08)
+        };
+        ui.p.fill(a.cut_top(1.0), 0.0, div_col);
+        results(ui, a.inset(16.0, 12.0));
+    }
+}
+
 pub fn draw(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area().inset(PAD, PAD);
-    ui.field(a.cut_top(48.0), Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
-    a.cut_top(12.0);
+    if st.cfg.bar.is_mac() && !searching(st) {
+        let bar = a.cut_top(44.0).center(360.0f32.min(a.w), 40.0);
+        ui.field(bar, Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 14.0);
+        a.cut_top(16.0);
+    } else {
+        ui.field(a.cut_top(48.0), Field::Search, tr("Search apps, files and the web"), Some(g::SEARCH), 15.0);
+        a.cut_top(12.0);
+    }
     if searching(st) {
         return results(ui, a);
     }

@@ -354,6 +354,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "look.shadows",
             "look.corners",
             "look.border",
+            "look.glint",
             "look.accent",
             "look.font",
             "look.animations",
@@ -370,8 +371,10 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.apps_on",
             "bar.floating_panels",
             "bar.hide",
+            "bar.menu_bar_hide",
             "bar.edge_glow",
             "bar.line",
+            "bar.mode",
             "bar.on_alert",
             "bar.reserve_space",
             "bar.distance",
@@ -430,6 +433,7 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "bar.previews",
             "bar.peek",
             "switcher.place",
+            "switcher.style",
             "switcher.by_click",
             "switcher.this_screen",
         ],
@@ -587,13 +591,14 @@ fn look(l: &mut List) {
         }
         if let Some(q) = l.row(tr("Tint"), tr("How strongly the glass is coloured"), 230.0) {
             let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
-            l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
+            l.ui.slider(r, (cfg.look.tint - 0.15) / 0.80, None, tr("Tint"), Slide::Tint);
         }
         l.amount(tr("Shadows"), &percent(cfg.look.shadows), cfg.look.shadows / 100.0, Slide::Shadows);
     }
     l.amount(tr("Round corners"), &percent(cfg.look.corners), cfg.look.corners / 100.0, Slide::Corners);
     if own {
         l.pick(tr("Border"), "", picks!(cfg.look.border, look.border; tr("Off") => Border::Off, tr("Normal") => Border::Normal, tr("Clearer") => Border::Clear));
+        l.toggle(tr("Pointer highlight"), tr("Soft reflection that follows the pointer on glass"), cfg.look.glint, |c| c.look.glint ^= true);
     }
     l.pick(
         tr("Save power"),
@@ -670,7 +675,17 @@ fn bar(l: &mut List) {
         return;
     }
     l.section(tr("Position"));
-    l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right));
+    l.pick(tr("Bar style"), tr("Menu bar + Dock, or classic"), picks!(cfg.bar.mode, bar.mode; tr("macOS (Menu bar + Dock)") => BarMode::Mac, tr("Classic islands") => BarMode::Smooth));
+    if cfg.bar.is_mac() {
+        let items = [(tr("Never"), Hide::Never), (tr("When in the way"), Hide::Covered), (tr("Always"), Hide::Always)];
+        l.pick(
+            tr("Menu bar"),
+            tr("Touch the screen edge to bring it back"),
+            &items.map(|(name, h)| (name, cfg.bar.menu_bar_hide == h, Rc::new(move |c: &mut Config| c.bar.menu_bar_hide = h) as Change)),
+        );
+    } else {
+        l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top, tr("Left") => Edge::Left, tr("Right") => Edge::Right));
+    }
     l.amount(tr("Distance from the edge"), &format!("{} px", cfg.bar.distance as u32), cfg.bar.distance / Bar::DISTANCE_MAX, Slide::Distance);
     l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
     if cfg.bar.all_screens {
@@ -681,7 +696,7 @@ fn bar(l: &mut List) {
         );
     }
     hiding(l, cfg.bar.hide, |h| Rc::new(move |c: &mut Config| c.bar.hide = h));
-    if cfg.bar.hide == Hide::Never {
+    if cfg.bar.hide == Hide::Never || (cfg.bar.is_mac() && cfg.bar.menu_bar_hide == Hide::Never) {
         let ends = if cfg.bar.edge.upright() { tr("Maximised windows end beside it") } else { tr("Maximised windows end above it") };
         l.toggle(tr("Keep space for the bar"), ends, cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true);
     }
@@ -975,6 +990,11 @@ fn switcher(l: &mut List) {
         return;
     }
     l.section("Alt+Tab");
+    l.pick(
+        tr("Switcher style"),
+        "",
+        picks!(cfg.switcher.style, switcher.style; tr("Automatic") => SwitcherStyle::Auto, tr("Icon strip") => SwitcherStyle::Strip, tr("Window grid") => SwitcherStyle::Grid),
+    );
     l.pick(tr("Place on the screen"), "", picks!(cfg.switcher.place, switcher.place; tr("Middle") => SwitcherAt::Middle, tr("At the bar") => SwitcherAt::Bar));
     l.toggle(tr("Only windows of this screen"), tr("The one the pointer is on"), cfg.switcher.this_screen, |c| c.switcher.this_screen ^= true);
     l.toggle(tr("Choose only by click"), tr("Pointing at a window does not select it"), cfg.switcher.by_click, |c| c.switcher.by_click ^= true);

@@ -397,18 +397,26 @@ impl Body {
     }
 }
 
-/// A sprite on screen. A picture has two parts: the outer one glides to its place and grows under
-/// the pointer, the picture inside gives way and hops.
+/// Visual layers of a picture sprite: `holder` glides/carries, `wave` magnifies/spreads, `layer` hops/turns and owns `badge`.
+struct Pic {
+    holder: ContainerVisual,
+    wave: ContainerVisual,
+    layer: Layer,
+}
+
+/// A sprite on screen. A picture has three parts: `holder` glides to its place, `wave` grows and
+/// spreads under the pointer, and `layer` inside gives way and hops.
 struct Live {
     sprite: Sprite,
-    pic: Option<(ContainerVisual, Layer)>,
-    dot: Option<Frame>,
+    pic: Option<Pic>,
+    dot: Option<(ContainerVisual, ContainerVisual, Frame)>,
     /// On the picture, and a part of it, so it grows and hops along. Painted apart, for it reaches over the edge.
     badge: Option<Layer>,
 }
 impl Live {
     fn wear(&mut self, cx: &Cx, s: &Sprite) -> Result<()> {
-        let Some((_, l)) = &self.pic else { return Ok(()) };
+        let Some(p) = &self.pic else { return Ok(()) };
+        let l = &p.layer;
         let Some(b) = &s.badge else {
             return self.badge.take().map_or(Ok(()), |old| l.visual.Children()?.Remove(&old.visual));
         };
@@ -453,9 +461,19 @@ pub enum Poke {
 pub const LEAP: f32 = 15.0;
 pub const STEP: f32 = 6.0;
 
+/// How a new page replaces the old one inside a piece of glass.
+#[derive(Clone, Copy, Debug)]
+enum PageSlide {
+    Zoom,
+    /// Horizontal push/pop in physical pixels (positive enters from the right).
+    Push(f32),
+}
+
 /// One content of the glass. Another panel is a new page fading in; another list under the
 /// same chrome keeps this page and cross-fades only the list.
 pub struct Page {
+    holder: ContainerVisual,
+    above_holder: ContainerVisual,
     root: ContainerVisual,
     above: ContainerVisual,
     chrome: Layer,
@@ -479,6 +497,18 @@ pub struct Page {
     pub out: Out,
 }
 
+/// Shared macOS Dock wave magnification parameters (in physical pixels).
+fn dock_wave(st: &State, k: f32) -> (f32, f32, f32, f32) {
+    let slot = views::bar::dock_slot(st) * k;
+    let icon = st.cfg.bar.icon_size * k;
+    let grows = st.cfg.bar.grows();
+    let reach = (slot * 2.25).max(96.0 * k);
+    // Exact biweight integral normalization factor (8/15 = 0.533333).
+    let max_shift = (grows - 1.0) * (icon + 5.0 * k) * (reach / slot) * 0.533333;
+    let lift = -5.0 * k * (grows - 1.0);
+    (reach, grows, max_shift, lift)
+}
+
 /// Live window pictures are drawn above our visuals, so a gliding ring would pass behind them.
 fn ring_spring(follow: Option<Spring>, has_thumbs: bool) -> Option<Spring> {
     follow.filter(|_| !has_thumbs)
@@ -487,12 +517,17 @@ fn ring_spring(follow: Option<Spring>, has_thumbs: bool) -> Option<Spring> {
 impl Page {
     fn new(cx: &Cx, glass: &Glass) -> Result<Page> {
         let c = &cx.gfx.compositor;
+        let (holder, above_holder) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let (root, above) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let chrome = cx.gfx.layer()?;
         root.Children()?.InsertAtTop(&chrome.visual)?;
-        glass.content.Children()?.InsertAtTop(&root)?;
-        glass.above.Children()?.InsertAtTop(&above)?;
+        holder.Children()?.InsertAtTop(&root)?;
+        above_holder.Children()?.InsertAtTop(&above)?;
+        glass.content.Children()?.InsertAtTop(&holder)?;
+        glass.above.Children()?.InsertAtTop(&above_holder)?;
         Ok(Page {
+            holder,
+            above_holder,
             root,
             above,
             chrome,
@@ -546,6 +581,10 @@ impl Page {
                 if swap {
                     b.scroll = 0.0;
                     fade(&b.clip, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
+                    if !cx.motion.reduced {
+                        let y = (area.y * cx.scale).round();
+                        go(&b.clip, h!("Offset.Y"), Some(y + 10.0 * cx.scale), y, cx.motion.subpage(), Duration::ZERO)?;
+                    }
                     if let Some(old) = was {
                         self.retire(cx, old)?;
                     }
@@ -579,11 +618,24 @@ impl Page {
         let p = px(at, k);
         if (p.w, p.h) != (self.size.w, self.size.h) {
             self.size = p;
-            glass.pin(&self.root, p.w, p.h)?;
-            glass.pin(&self.above, p.w, p.h)?;
+            glass.pin(&self.holder, p.w, p.h)?;
+            glass.pin(&self.above_holder, p.w, p.h)?;
+            self.root.SetSize(Vector2 { X: p.w, Y: p.h })?;
+            self.above.SetSize(Vector2 { X: p.w, Y: p.h })?;
             // These are as large as the page.
             for f in [self.hover.take(), self.ring.take(), self.focus.take()].into_iter().flatten() {
                 self.drop_part(&f.visual);
+            }
+        }
+        if *w == What::Island(smooth_core::config::Island::Apps) {
+            if cx.st.cfg.bar.is_mac() && cx.st.cfg.bar.magnify && !cx.motion.reduced {
+                let (reach, grows, max_shift, _) = dock_wave(cx.st, k);
+                let icon = cx.st.cfg.bar.icon_size * k;
+                let edge_grow = (grows - 1.0) * icon * 0.5;
+                let edge_off = (views::bar::dock_pad(cx.st) + views::bar::dock_slot(cx.st) * 0.5) * k;
+                cx.lens.attach_dock_glass(glass.props(), reach, max_shift, edge_grow, edge_off, (p.w - edge_off).max(edge_off))?;
+            } else {
+                glass.clear_expand()?;
             }
         }
         // An island a little different: the new picture is there before the old one goes, so what is in both does not move.
@@ -760,25 +812,39 @@ impl Page {
             match &s.draw {
                 Drawn::Dot(col) => {
                     if live.dot.is_none() {
+                        let holder = cx.gfx.compositor.CreateContainerVisual()?;
+                        let shift = cx.gfx.compositor.CreateContainerVisual()?;
                         let f = Frame::new(cx.gfx, edge.turn((long * 4.0, deep * 2.0)), 0.0, *col)?;
-                        kids.InsertAtBottom(&f.visual)?;
-                        live.dot = Some(f);
+                        shift.Children()?.InsertAtTop(&f.visual)?;
+                        holder.Children()?.InsertAtTop(&shift)?;
+                        kids.InsertAtBottom(&holder)?;
+                        live.dot = Some((holder, shift, f));
                     }
-                    let d = live.dot.as_ref().unwrap();
+                    let (holder, shift, d) = live.dot.as_ref().unwrap();
+                    holder.SetSize(Vector2 { X: r.w, Y: r.h })?;
+                    holder.SetOffset(Vector3 { X: r.x, Y: r.y, Z: 0.0 })?;
+                    if fresh && cx.st.cfg.bar.is_mac() && cx.st.cfg.bar.magnify && !cx.motion.reduced {
+                        let (reach, _, max_shift, _) = dock_wave(cx.st, k);
+                        cx.lens.attach_shift(&holder.cast()?, &shift.cast()?, reach, max_shift, false)?;
+                    }
                     if live.sprite.draw != s.draw {
                         d.color(cx.gfx, *col)?;
                     }
-                    d.go(r, q, cx.motion.follow(), cx.motion.content_in())?;
+                    d.go(rect(0.0, 0.0, r.w, r.h), q, cx.motion.follow(), cx.motion.content_in())?;
                 }
                 _ => {
                     let changed = live.sprite.draw != s.draw || live.sprite.r.w != s.r.w;
                     if live.pic.is_none() {
-                        let (holder, l) = (cx.gfx.compositor.CreateContainerVisual()?, cx.gfx.layer()?);
-                        holder.Children()?.InsertAtTop(&l.visual)?;
+                        let holder = cx.gfx.compositor.CreateContainerVisual()?;
+                        let wave = cx.gfx.compositor.CreateContainerVisual()?;
+                        let layer = cx.gfx.layer()?;
+                        wave.Children()?.InsertAtTop(&layer.visual)?;
+                        holder.Children()?.InsertAtTop(&wave)?;
                         kids.InsertAtTop(&holder)?;
-                        live.pic = Some((holder, l));
+                        live.pic = Some(Pic { holder, wave, layer });
                     }
-                    let (holder, l) = live.pic.as_ref().unwrap();
+                    let Pic { holder, wave, layer: l } = live.pic.as_ref().unwrap();
+                    let ground = edge.anchor();
                     if fresh || changed || l.stale() {
                         // Twice the pixels where the picture may grow.
                         let more = if s.magnify { 2.0 } else { 1.0 };
@@ -788,18 +854,27 @@ impl Page {
                         })?;
                         l.stretch()?;
                         l.visual.SetSize(Vector2 { X: r.w, Y: r.h })?;
+                        wave.SetSize(Vector2 { X: r.w, Y: r.h })?;
+                        wave.SetCenterPoint(Vector3 { X: r.w * ground.0, Y: r.h * ground.1, Z: 0.0 })?;
                         holder.SetSize(Vector2 { X: r.w, Y: r.h })?;
                     }
                     if fresh {
                         // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw.turns() { (0.5, 0.5) } else { edge.anchor() };
-                        l.visual.SetCenterPoint(Vector3 { X: r.w * ground.0, Y: r.h * ground.1, Z: 0.0 })?;
+                        let lground = if s.draw.turns() { (0.5, 0.5) } else { ground };
+                        l.visual.SetCenterPoint(Vector3 { X: r.w * lground.0, Y: r.h * lground.1, Z: 0.0 })?;
                     }
-                    if fresh && s.magnify {
-                        let ground = edge.anchor();
+                    if fresh && cx.st.cfg.bar.magnify && !cx.motion.reduced {
                         holder.SetCenterPoint(Vector3 { X: r.w * ground.0, Y: r.h * ground.1, Z: 0.0 })?;
-                        if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, 92.0 * k, cx.st.cfg.bar.grows(), edge.upright())?;
+                        if s.magnify {
+                            if cx.st.cfg.bar.is_mac() {
+                                let (reach, grows, max_shift, lift) = dock_wave(cx.st, k);
+                                cx.lens.attach_wave(&holder.cast()?, &wave.cast()?, reach, grows, max_shift, lift, false)?;
+                            } else {
+                                cx.lens.attach(&wave.cast()?, 92.0 * k, cx.st.cfg.bar.grows(), edge.upright())?;
+                            }
+                        } else if matches!(s.draw, Drawn::Divider(_)) && cx.st.cfg.bar.is_mac() {
+                            let (reach, _, max_shift, _) = dock_wave(cx.st, k);
+                            cx.lens.attach_shift(&holder.cast()?, &wave.cast()?, reach, max_shift, false)?;
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {
@@ -818,11 +893,11 @@ impl Page {
         let out = cx.motion.popover();
         for (_, l) in old {
             let v: Visual = match (&l.pic, &l.dot) {
-                (Some((holder, l)), _) => {
-                    zoom(&l.visual, None, 0.4, out)?;
-                    holder.cast()?
+                (Some(p), _) => {
+                    zoom(&p.layer.visual, None, 0.4, out)?;
+                    p.holder.cast()?
                 }
-                (_, Some(d)) => d.visual.cast()?,
+                (_, Some((holder, _, _))) => holder.cast()?,
                 _ => continue,
             };
             fade(&v, None, 0.0, out, Duration::ZERO)?;
@@ -833,10 +908,10 @@ impl Page {
         self.raise_held()
     }
     fn raise_held(&self) -> Result<()> {
-        if let Some((holder, _)) = self.held.as_ref().and_then(|k| self.sprites.get(k)?.pic.as_ref()) {
+        if let Some(p) = self.held.as_ref().and_then(|k| self.sprites.get(k)?.pic.as_ref()) {
             let kids = self.above.Children()?;
-            kids.Remove(holder)?;
-            kids.InsertAtTop(holder)?;
+            kids.Remove(&p.holder)?;
+            kids.InsertAtTop(&p.holder)?;
         }
         Ok(())
     }
@@ -846,25 +921,28 @@ impl Page {
             self.held = Some(key.into());
             self.raise_held()?;
         }
-        if let Some((l, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
+        if let Some((p, s)) = self.sprites.get(key).and_then(|l| Some((l.pic.as_ref()?, &l.sprite))) {
             let r = edge.slide(s.r, at - edge.turn((s.r.w, s.r.h)).0 / 2.0);
-            glide(&l.0, (r.x * k).round(), (r.y * k).round(), None)?;
+            glide(&p.holder, (r.x * k).round(), (r.y * k).round(), None)?;
         }
         Ok(())
     }
 
     /// Let a picture feel what happened to it.
     pub fn poke(&self, cx: &Cx, key: &str, p: Poke) -> Result<()> {
-        let Some((_, l)) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
+        let Some(pic) = self.sprites.get(key).and_then(|l| l.pic.as_ref()) else { return Ok(()) };
         let up = |by: f32| cx.st.cfg.bar.edge.inward(by * cx.scale);
-        let v: Visual = l.visual.cast()?;
+        let v: Visual = pic.layer.visual.cast()?;
         match p {
             _ if cx.motion.reduced => Ok(()),
             Poke::Down => scale(&v, None, 0.8, cx.motion.feedback(), Duration::ZERO),
             Poke::Up => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
             Poke::Hop(_) if cx.motion.hop().is_zero() => scale(&v, None, 1.0, cx.motion.bounce(), Duration::ZERO),
-            // A smaller hop takes less time.
-            Poke::Hop(high) => play::hop(&v, up(high), cx.motion.hop().mul_f32((high / LEAP).sqrt().min(1.0))),
+            // A smaller hop takes less time; macOS Dock bounces feel slightly taller and livelier.
+            Poke::Hop(high) => {
+                let high = if cx.st.cfg.bar.is_mac() { high * 1.25 } else { high };
+                play::hop(&v, up(high), cx.motion.hop().mul_f32((high / LEAP).sqrt().min(1.0)))
+            }
             Poke::Dip => play::dip(&v, up(-7.0), cx.motion.bounce()),
         }
     }
@@ -873,13 +951,13 @@ impl Page {
         let edge = cx.st.cfg.bar.edge;
         let (x, y) = edge.inward(-30.0 * cx.scale);
         for l in self.sprites.values().filter(|l| l.sprite.magnify) {
-            let Some((_, p)) = &l.pic else { continue };
+            let Some(p) = &l.pic else { continue };
             let far = (edge.turn(l.sprite.r.center_point()).0 - at).abs();
             let after = after + cx.motion.wave(far * 2.2);
             let on = cx.motion.emerge((1.0 - far / 400.0).max(0.0));
             let (offset, from) = if edge.upright() { (h!("Offset.X"), x) } else { (h!("Offset.Y"), y) };
-            go(&p.visual, offset, on.map(|_| from), 0.0, on, after)?;
-            scale(&p.visual, on.map(|_| 0.3), 1.0, on, after)?;
+            go(&p.layer.visual, offset, on.map(|_| from), 0.0, on, after)?;
+            scale(&p.layer.visual, on.map(|_| 0.3), 1.0, on, after)?;
         }
         Ok(())
     }
@@ -889,7 +967,7 @@ impl Page {
             return Ok(());
         }
         match self.sprites.values().find(|l| l.sprite.draw.turns()).and_then(|l| l.pic.as_ref()) {
-            Some((_, l)) => go(&l.visual, h!("RotationAngleInDegrees"), None, if on { 90.0 } else { 0.0 }, cx.motion.panel(), Duration::ZERO),
+            Some(p) => go(&p.layer.visual, h!("RotationAngleInDegrees"), None, if on { 90.0 } else { 0.0 }, cx.motion.panel(), Duration::ZERO),
             None => Ok(()),
         }
     }
@@ -1002,7 +1080,7 @@ impl Page {
     pub fn hover(&mut self, cx: &Cx, p: Option<Place>) -> Result<()> {
         let k = cx.scale;
         let glow = p.and_then(|p| self.spot(p).and_then(|s| Some((p, s.r, s.glow?))));
-        let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.feedback());
+        let (time, spring) = (cx.motion.content_in().mul_f32(0.6), cx.motion.follow());
         // Within a list the highlight slides, across the page it does not.
         let near = |f: &Frame, r: Rect| spring.filter(|_| f.seen().is_some_and(|a| hover_neighbors(a, r)));
         match glow {
@@ -1137,24 +1215,45 @@ impl Page {
     }
 
     /// Let the glass start opening before revealing its contents.
-    fn enter(&self, motion: Motion, (ax, ay): (f32, f32)) -> Result<()> {
+    fn enter(&self, motion: Motion, (ax, ay): (f32, f32), slide: PageSlide) -> Result<()> {
         let into = motion.content_in();
         if !into.is_zero() {
-            for v in [&self.root, &self.above] {
-                fade(v, Some(0.0), 1.0, into, motion.content_out() / 2)?;
-                v.SetCenterPoint(Vector3 { X: self.size.w * ax, Y: self.size.h * ay, Z: 0.0 })?;
-                zoom(v, Some(0.95), 1.0, into * 3)?;
+            match slide {
+                PageSlide::Push(dx) => {
+                    let delay = motion.content_out() / 4;
+                    let on = motion.subpage();
+                    for v in [&self.root, &self.above] {
+                        fade(v, Some(0.0), 1.0, into, delay)?;
+                        go(v, h!("Offset.X"), Some(dx), 0.0, on, Duration::ZERO)?;
+                    }
+                }
+                PageSlide::Zoom => {
+                    let delay = motion.content_out() / 2;
+                    let on = motion.subpage();
+                    for v in [&self.root, &self.above] {
+                        fade(v, Some(0.0), 1.0, into, delay)?;
+                        v.SetCenterPoint(Vector3 { X: self.size.w * ax, Y: self.size.h * ay, Z: 0.0 })?;
+                        scale(v, Some(0.97), 1.0, on, Duration::ZERO)?;
+                    }
+                }
             }
         }
         Ok(())
     }
-    fn leave(&self, time: Duration) -> Result<()> {
+    fn leave(&self, motion: Motion, slide: PageSlide, time: Duration) -> Result<()> {
         fade(&self.root, None, 0.0, time, Duration::ZERO)?;
-        fade(&self.above, None, 0.0, time, Duration::ZERO)
+        fade(&self.above, None, 0.0, time, Duration::ZERO)?;
+        if let PageSlide::Push(dx) = slide {
+            let on = motion.retreat();
+            for v in [&self.root, &self.above] {
+                go(v, h!("Offset.X"), None, -dx * 0.65, on, Duration::ZERO)?;
+            }
+        }
+        Ok(())
     }
     fn remove(&self, glass: &Glass) {
-        let _ = glass.content.Children().and_then(|c| c.Remove(&self.root));
-        let _ = glass.above.Children().and_then(|c| c.Remove(&self.above));
+        let _ = glass.content.Children().and_then(|c| c.Remove(&self.holder));
+        let _ = glass.above.Children().and_then(|c| c.Remove(&self.above_holder));
     }
     fn tick(&mut self, now: Instant) -> Option<Instant> {
         // Touching the compositor without need would wake this thread again, forever.
@@ -1215,7 +1314,7 @@ impl Surface {
             if let Some(from) = icon.filter(|_| !cx.motion.reduced) {
                 self.glass.move_to(from, None)?;
             }
-            self.page.enter(cx.motion, self.glass.anchor())?;
+            self.page.enter(cx.motion, self.glass.anchor(), PageSlide::Zoom)?;
         }
         self.glass.move_to(self.shape(cx, self.rect), cx.motion.panel())?;
         self.glass.fade_in(cx.motion.content_in())
@@ -1224,7 +1323,7 @@ impl Surface {
         let out = motion.content_out();
         // When Start itself is going away, the icon is no longer there.
         let Some(to) = icon else { return self.glass.fade_out(out) };
-        self.page.leave(out)?;
+        self.page.leave(motion, PageSlide::Zoom, out)?;
         self.glass.move_to(to, motion.retreat())?;
         self.glass.fade_out(self.glass.left(Instant::now()))
     }
@@ -1232,10 +1331,11 @@ impl Surface {
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
         let key = views::key(cx.st, what, cx.ctx.monitor);
         let mut change = views::change(&self.key, &key);
-        let other = self.what != *what;
+        let prev = self.what.clone();
+        let other = prev != *what;
         // The words of a bubble that stays where it is simply change.
         let stays = matches!(what, What::Tip(_)) && (self.rect.cx() - r.cx()).abs() < 1.0 && self.rect.y == r.y;
-        if change == views::Change::InPlace && other && !stays && !views::flows(&self.what, what) {
+        if change == views::Change::InPlace && other && !stays && !views::flows(&prev, what) {
             change = views::Change::Page;
         }
         self.what = what.clone();
@@ -1247,6 +1347,11 @@ impl Surface {
             self.page.paint(cx, &self.glass, what, r, true)?;
         } else if change == views::Change::Page {
             self.key = key;
+            let slide = match (&prev, what) {
+                (What::Quick(crate::state::Quick::Main), What::Quick(_)) => PageSlide::Push(if cx.st.rtl { -1.0 } else { 1.0 } * 30.0 * cx.scale),
+                (What::Quick(_), What::Quick(crate::state::Quick::Main)) => PageSlide::Push(if cx.st.rtl { 1.0 } else { -1.0 } * 30.0 * cx.scale),
+                _ => PageSlide::Zoom,
+            };
             let ring = self.page.ring.as_ref().and_then(|f| f.at());
             let mut next = Page::new(cx, &self.glass)?;
             let mut fill = || -> Result<()> {
@@ -1256,8 +1361,10 @@ impl Surface {
                     f.go(at, 12.0 * cx.scale, None, Duration::ZERO)?;
                     next.root.Children()?.InsertAtTop(&f.visual)?;
                     next.size = px(r, cx.scale);
-                    self.glass.pin(&next.root, next.size.w, next.size.h)?;
-                    self.glass.pin(&next.above, next.size.w, next.size.h)?;
+                    self.glass.pin(&next.holder, next.size.w, next.size.h)?;
+                    self.glass.pin(&next.above_holder, next.size.w, next.size.h)?;
+                    next.root.SetSize(Vector2 { X: next.size.w, Y: next.size.h })?;
+                    next.above.SetSize(Vector2 { X: next.size.w, Y: next.size.h })?;
                     next.ring = Some(f);
                 }
                 next.paint(cx, &self.glass, what, r, false)
@@ -1266,9 +1373,9 @@ impl Surface {
             fill().inspect_err(|_| next.remove(&self.glass))?;
             let out = cx.motion.content_out();
             // The pages change places even if they do not move: one of them would stay for good.
-            let entered = next.enter(cx.motion, self.glass.anchor());
+            let entered = next.enter(cx.motion, self.glass.anchor(), slide);
             let was = std::mem::replace(&mut self.page, next);
-            let left = was.leave(out);
+            let left = was.leave(cx.motion, slide, out);
             self.old.push((was, Instant::now() + out));
             entered.and(left)?;
         } else if sized || other || dirty & views::topics(what) != 0 {
@@ -1354,5 +1461,26 @@ mod tests {
         assert_eq!(ring_spring(s, true), None);
         assert_eq!(ring_spring(None, false), None);
         assert_eq!(ring_spring(None, true), None);
+    }
+
+    #[test]
+    fn lens_attach_wave_compiles_cleanly() {
+        use windows::Win32::System::WinRT::*;
+        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+        let gfx = Gfx::new().unwrap();
+        let lens = Lens::new(&gfx).unwrap();
+        let holder = gfx.compositor.CreateContainerVisual().unwrap();
+        let wave = gfx.compositor.CreateContainerVisual().unwrap();
+        holder.SetSize(Vector2 { X: 40.0, Y: 40.0 }).unwrap();
+        holder.SetOffset(Vector3 { X: 100.0, Y: 10.0, Z: 0.0 }).unwrap();
+        wave.SetSize(Vector2 { X: 40.0, Y: 40.0 }).unwrap();
+        lens.attach_wave(&holder.cast().unwrap(), &wave.cast().unwrap(), 120.0, 1.5, 18.0, -2.5, false).unwrap();
+        lens.attach_shift(&holder.cast().unwrap(), &wave.cast().unwrap(), 120.0, 18.0, false).unwrap();
+        let glass = Glass::new(&gfx, (1920.0, 1080.0)).unwrap();
+        lens.attach_dock_glass(glass.props(), 120.0, 18.0, 10.0, 32.0, 480.0).unwrap();
+        lens.follow(100.0).unwrap();
+        lens.strength(1.0, Duration::from_millis(170)).unwrap();
+        glass.clear_expand().unwrap();
     }
 }

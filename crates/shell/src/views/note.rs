@@ -55,27 +55,55 @@ pub fn face(ui: &mut Ui, t: &Toast, r: Rect) {
 }
 
 pub fn size(st: &State, sh: &Shared) -> (f32, f32) {
-    let body = st.toast.as_ref().map_or("", |t| &t.note.body);
-    let h = if body.is_empty() { 0.0 } else { sh.measure(body, 12.5, 400, Some(WORDS)).1.min(MOST).ceil() + 1.0 };
-    (W, TOP + h + 14.0)
+    let Some(t) = &st.toast else { return (W, 64.0) };
+    let n = &t.note;
+    let has_app = !n.app.is_empty() && n.app != n.title;
+    let has_body = !n.body.is_empty();
+    if !has_body {
+        return (W, 64.0);
+    }
+    let body_h = sh.measure(&n.body, 12.5, 400, Some(WORDS)).1.min(MOST).ceil() + 1.0;
+    let top = if has_app { TOP } else { 38.0 };
+    (W, top + body_h + 14.0)
 }
 pub fn draw(ui: &mut Ui) {
     let (st, c, a) = (ui.st, ui.c, ui.p.area());
     let Some(t) = &st.toast else { return };
     let n = &t.note;
+    let has_app = !n.app.is_empty() && n.app != n.title;
+    let has_body = !n.body.is_empty();
+    let close_w = if matches!(t.to, To::File(_)) { 64.0 } else { 34.0 };
     let (label, act) = whole(t);
     let s = ui.spot(a, &label, super::radius(st, &What::Note, (a.w, a.h)), act);
     s.take = super::bar::offered(st);
     s.alt = about(st, n, t.to == To::Flash).unwrap_or(Act::None);
-    face(ui, t, rect(16.0, 16.0, 36.0, 36.0));
-    ui.text(&n.app, rect(X, 13.0, WORDS - 58.0, 17.0), 11.5, 400, c.faint);
-    ui.headline(if n.title.is_empty() { &n.app } else { &n.title }, n.source.as_deref(), rect(X, 31.0, WORDS, 20.0), 13.5);
-    ui.p.text(&n.body, rect(X, TOP, WORDS, a.h - TOP - 14.0), TextStyle { size: 12.5, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+    let title = if n.title.is_empty() { &n.app } else { &n.title };
+    let icon_y = if has_body { 16.0 } else { (a.h - 36.0) / 2.0 };
+    face(ui, t, rect(16.0, icon_y, 36.0, 36.0));
+    match (has_app, has_body) {
+        (false, false) => {
+            ui.headline(title, n.source.as_deref(), rect(X, (a.h - 20.0) / 2.0, WORDS - close_w, 20.0), 13.5);
+        }
+        (true, false) => {
+            ui.text(&n.app, rect(X, 13.0, WORDS - close_w - 6.0, 17.0), 11.5, 400, c.faint);
+            ui.headline(title, n.source.as_deref(), rect(X, 31.0, WORDS - close_w, 20.0), 13.5);
+        }
+        (false, true) => {
+            ui.headline(title, n.source.as_deref(), rect(X, 14.0, WORDS - close_w, 20.0), 13.5);
+            ui.p.text(&n.body, rect(X, 38.0, WORDS, a.h - 38.0 - 14.0), TextStyle { size: 12.5, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+        }
+        (true, true) => {
+            ui.text(&n.app, rect(X, 13.0, WORDS - close_w - 6.0, 17.0), 11.5, 400, c.faint);
+            ui.headline(title, n.source.as_deref(), rect(X, 31.0, WORDS - close_w, 20.0), 13.5);
+            ui.p.text(&n.body, rect(X, TOP, WORDS, a.h - TOP - 14.0), TextStyle { size: 12.5, weight: 400, align: Align::Left, color: c.dim, wrap: true });
+        }
+    }
     if let Some((label, name, act, w)) = extra(ui.p.shared(), t) {
         ui.button(rect(a.w - w - 14.0, a.h - 42.0, w, 28.0), None, &label, Kind::Normal, act).label = name.into();
     }
-    ui.icon_button(rect(a.w - 38.0, 8.0, 28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
+    let btn_y = if has_body { 8.0 } else { (a.h - 28.0) / 2.0 };
+    ui.icon_button(rect(a.w - 38.0, btn_y, 28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
     if let To::File(p) = &t.to {
-        ui.icon_button(rect(a.w - 68.0, 8.0, 28.0, 28.0), g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()));
+        ui.icon_button(rect(a.w - 68.0, btn_y, 28.0, 28.0), g::FOLDER, tr("Show in folder"), Act::Reveal(p.clone()));
     }
 }

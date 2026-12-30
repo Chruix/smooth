@@ -144,6 +144,13 @@ impl App {
                 }
             }
             Act::Close => self.close(true),
+            Act::ClearSearch => {
+                self.st.drafts.insert(Field::Search, TextBox::default());
+                self.st.results.clear();
+                self.st.selected = 0;
+                self.set_field(Some(Field::Search));
+                self.dirty |= topic::SEARCH | topic::EDIT;
+            }
             // The menu has the keyboard at the moment.
             Act::Keyboard(id) => self.type_with(if self.before != 0 { self.before } else { wins::foreground() }, id),
 
@@ -908,7 +915,7 @@ impl App {
     fn timer(&mut self, t: Timer) {
         self.st.timer = Some(t);
         self.timer_changed();
-        if self.panel() == Some(&What::Start) {
+        if matches!(self.panel(), Some(What::Start | What::Spotlight)) {
             self.close(true);
         }
     }

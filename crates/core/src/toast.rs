@@ -106,6 +106,25 @@ pub fn face(xml: &str) -> Option<Face> {
     None
 }
 
+/// Extract the mirrored app name from Phone Link's `<action arguments="...">` XML, if present.
+pub fn phone_app(xml: &str) -> Option<String> {
+    let mut rest = xml;
+    while let Some(i) = rest.find("<action") {
+        rest = &rest[i + 7..];
+        let tag = &rest[..end_of_tag(rest)?];
+        let Some(args) = attr(tag, "arguments") else { continue };
+        for pair in args.split('&') {
+            if let Some(val) = pair.strip_prefix("ToastNotificationAppName=") {
+                let name = decode(val).trim().to_string();
+                if !name.is_empty() {
+                    return Some(name);
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Whether it waits for an answer, as a call, an alarm and a reminder do. That takes its buttons.
 pub fn asks(xml: &str) -> bool {
     head(xml).and_then(|t| attr(t, "scenario")).is_some_and(|s| ["alarm", "reminder", "incomingCall"].iter().any(|a| s.eq_ignore_ascii_case(a)))
@@ -271,6 +290,13 @@ pub(crate) fn decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn extracts_phone_link_app_name() {
+        let phone = r#"<toast activationType="protocol"><visual><binding template="ToastGeneric"><text id="1"></text><text id="2">ChatGPT 有新通知</text><text id="3"></text></binding></visual><actions><action placement="contextMenu" content="静音 1 小时" arguments="ToastNotificationSettingAction=MuteNotificationOneHourSettings&amp;ToastNotificationPackageId=com.openai.chat&amp;ToastNotificationAppName=ChatGPT&amp;deviceId=123" activationType="background"/></actions></toast>"#;
+        assert_eq!(phone_app(phone).as_deref(), Some("ChatGPT"));
+        let normal = r#"<toast><visual><binding template="ToastGeneric"><text>Hi</text><text>there</text></binding></visual></toast>"#;
+        assert_eq!(phone_app(normal), None);
+    }
     #[test]
     fn comments_are_not_visible_notification_text() {
         let xml = "<toast><visual><binding template=\"ToastGeneric\"><!-- <text>not visible</text> --><text>Real message</text><!-- </visual> --><text>Second line</text></binding></visual></toast>";

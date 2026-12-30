@@ -339,8 +339,10 @@ pub struct App {
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
     reached: Vec<isize>,
+    top_reached: Vec<isize>,
     /// The screen where the pointer called the bar back.
     pub revealed: Option<isize>,
+    pub top_revealed: Option<isize>,
     pub game: bool,
     /// Windows is in Xbox mode, which has no place for a taskbar.
     xbox: bool,
@@ -526,7 +528,9 @@ impl App {
             tray_menu: None,
             covered: vec![],
             reached: vec![],
+            top_reached: vec![],
             revealed: None,
+            top_revealed: None,
             game: false,
             xbox: false,
             explorer: taskbar::main_bar(),
@@ -1183,7 +1187,7 @@ impl App {
     fn event(&mut self, e: Ev) {
         match e {
             Ev::Active(h, on) => {
-                if !self.screens.iter().any(|s| s.input == h) {
+                if !self.screens.iter().any(|s| s.owns_input(h)) {
                     return;
                 }
                 self.active = on;
@@ -1196,7 +1200,7 @@ impl App {
                     return;
                 }
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
-                let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
+                let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.owns_input(h)));
                 // What is in the middle of the screen is a window of its own, and stays next to the others.
                 if !on && !self.soft && here(&self.shown.panel) && !self.panel().is_some_and(in_the_middle) {
                     self.close(false);
@@ -1222,7 +1226,7 @@ impl App {
                     self.wallpaper();
                 }
                 // SPI_SETWORKAREA
-                if what == 0x2F && !self.run.trial {
+                if what == 0x2F && (!self.run.trial || (self.st.cfg.bar.is_mac() && self.st.cfg.bar.reserve_space)) {
                     self.later(Tick::Rooms, 200);
                 }
                 let dark = util::all_dark();
@@ -2114,6 +2118,8 @@ impl App {
     pub fn start_over(&mut self) {
         self.end_peek();
         (self.shown, self.hover, self.edge, self.pointer, self.focus, self.switch_cursor) = (Shown::default(), None, None, None, None, None);
+        self.top_reached.clear();
+        self.top_revealed = None;
         self.st.keys = None;
         self.grab = crate::input::Grab::None;
         self.st.pin_drag = None;
@@ -2290,13 +2296,18 @@ impl App {
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
         let c = &self.st.cfg;
+        let mac = c.bar.is_mac();
         // Nothing else tells that a window was maximised by its button. A hidden bar at the top or the right has to know it
         // too, to leave the window in front its buttons.
         let follow = |h: Hide| h == Hide::Covered || h == Hide::Always && matches!(c.bar.edge, Edge::Top | Edge::Right);
-        wins::FOLLOW.store(c.bar.backing == Backing::Filled || self.screens.iter().any(|s| follow(self.st.hide_on(s.m.id))), Relaxed);
-        let on = c.bar.reserve_space && c.general.replace_taskbar && !self.run.trial && !self.xbox;
+        let top_follow = mac && c.bar.menu_bar_hide == Hide::Covered;
+        let trial_dock_follow = mac && self.run.trial && c.bar.hide == Hide::Never;
+        wins::FOLLOW.store(c.bar.backing == Backing::Filled || top_follow || trial_dock_follow || self.screens.iter().any(|s| follow(self.st.hide_on(s.m.id))), Relaxed);
+        let bottom_allowed = c.bar.reserve_space && c.general.replace_taskbar && !self.run.trial && !self.xbox;
+        let top_on = mac && c.bar.reserve_space && c.bar.menu_bar_hide == Hide::Never && !self.xbox && (c.general.replace_taskbar || self.run.trial);
         for s in &mut self.screens {
-            s.reserve(&self.st, on && self.st.hide_on(s.m.id) == Hide::Never);
+            let bottom_on = bottom_allowed && self.st.hide_on(s.m.id) == Hide::Never;
+            s.reserve(&self.st, top_on, bottom_on);
         }
     }
 
@@ -2315,7 +2326,7 @@ impl App {
         self.later(Tick::Apps, ms);
     }
     fn refresh_search(&mut self) {
-        if self.panel() != Some(&What::Start) {
+        if !matches!(self.panel(), Some(What::Start | What::Spotlight)) {
             return;
         }
         let q = self.st.draft(Field::Search).to_string();
@@ -2474,10 +2485,16 @@ impl App {
         let behind = wins::behind_desktop();
         let scaled = wins::scaled();
         self.reached.clear();
+        self.top_reached.clear();
+        let mac = self.st.cfg.bar.is_mac();
         for s in &self.screens {
             let reaches = |w: &wins::Win| wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
-            if self.st.hide_on(s.m.id) == Hide::Covered && in_sight(&self.st.wins, &behind).any(reaches) {
+            let trial_dock_hide = mac && self.run.trial && self.st.hide_on(s.m.id) == Hide::Never;
+            if (self.st.hide_on(s.m.id) == Hide::Covered || trial_dock_hide) && in_sight(&self.st.wins, &behind).any(reaches) {
                 self.reached.push(s.m.id);
+            }
+            if mac && self.st.cfg.bar.menu_bar_hide == Hide::Covered && in_sight(&self.st.wins, &behind).any(|w| wins::reaches(w.hwnd, s.m.id, s.top_area())) {
+                self.top_reached.push(s.m.id);
             }
             // What is in front on that screen decides, not only what has the keyboard.
             let top = in_sight(&self.st.wins, &behind).find(|w| w.monitor == s.m.id).map(|w| w.hwnd);
@@ -2529,6 +2546,18 @@ impl App {
                 self.after(Tick::Look, 400);
             }
         }
+        if let Some(m) = self.top_revealed {
+            let (_, py) = self.pointer();
+            let near = !covered.contains(&m) && self.screens.iter().any(|s| s.m.id == m && (py - s.m.y) as f32 >= 0.0 && ((py - s.m.y) as f32) < (crate::views::menubar::H + 24.0) * s.scale);
+            let top_busy = self.shown.panel.as_ref().is_some_and(|p| p.monitor == m && crate::overlay::top_bar_panel(&self.st, &p.what))
+                || self.shown.menu.as_ref().is_some_and(|p| p.monitor == m && p.from.y <= crate::views::menubar::H + 4.0)
+                || self.in_tray_menu();
+            if !near && !top_busy {
+                self.top_revealed = None;
+            } else {
+                self.after(Tick::Look, 400);
+            }
+        }
         let moved = std::mem::replace(&mut self.covered, covered) != self.covered;
         if self.game || changed || moved {
             self.leave_to_game();
@@ -2557,7 +2586,7 @@ impl App {
             // As the taskbar of Windows does, until somebody has looked.
             let called = away && !full && self.st.cfg.bar.on_alert && self.st.alerts(id) && !self.quiet();
             let s = &self.screens[n];
-            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
+            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what) || p.what == What::Spotlight);
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
             // A screenshot preview can float above the pill while the other islands stay hidden.
@@ -2575,6 +2604,15 @@ impl App {
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
                 self.dirty |= topic::CLOCK;
+            }
+            if self.st.cfg.bar.is_mac() {
+                let top_away = full || self.st.cfg.bar.menu_bar_hide == Hide::Always || self.top_reached.contains(&id);
+                let top_busy = self.shown.panel.as_ref().is_some_and(|p| p.monitor == id && crate::overlay::top_bar_panel(&self.st, &p.what))
+                    || self.shown.menu.as_ref().is_some_and(|p| p.monitor == id && p.from.y <= crate::views::menubar::H + 4.0);
+                let top_hidden = top_away && self.top_revealed != Some(id) && !top_busy;
+                if self.screens[n].hide_top(&self.st, self.motion, top_hidden) {
+                    self.dirty |= topic::CLOCK;
+                }
             }
             if pointed {
                 self.after(Tick::Look, 400);
@@ -2695,6 +2733,16 @@ impl App {
         };
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
+            if crate::overlay::top_bar_panel(&self.st, &what) {
+                let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
+                if let Some(top) = s.surface(Slot::TopBar) {
+                    if let Some(button) = top.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target)) {
+                        return Some(button.r.offset(top.rect.x, top.rect.y));
+                    }
+                }
+                let x = if matches!(what, What::Quick(_) | What::Home | What::Calendar | What::Weather) { (s.ctx.w - 80.0).max(0.0) } else { (s.ctx.w / 2.0 - 30.0).max(0.0) };
+                return Some(rect(x, 0.0, 60.0, crate::views::menubar::H));
+            }
             if !floats(&self.st, &what) {
                 return Some(s.island(island).unwrap_or_else(|| s.anchor(&self.st)));
             }
@@ -2728,11 +2776,12 @@ impl App {
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
-        if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
+        let hook_switcher = switcher && keys::SWITCHING.load(Relaxed);
+        if !self.run.hands_off && (!hook_switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {
-                    if !self.screens.iter().any(|s| s.input == front) {
+                    if !self.screens.iter().any(|s| s.owns_input(front)) {
                         self.before = front;
                     }
                     win::focus(h);
@@ -2746,6 +2795,7 @@ impl App {
                 }
             }
         }
+        self.sync_top_active();
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
@@ -2778,17 +2828,24 @@ impl App {
             tray::ask_again();
         }
         match w {
-            What::Start => {
+            What::Start | What::Spotlight => {
                 self.st.start_folder = None;
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 self.st.can_hibernate = util::session::can_hibernate();
                 self.st.open_folders.clear();
-                self.st.user_picture = util::account_picture();
+                if *w == What::Start {
+                    self.st.user_picture = util::account_picture();
+                }
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
-                if self.st.cfg.search.recent {
+                if *w == What::Start && self.st.cfg.search.recent {
                     jobs::recent(&self.link);
+                }
+            }
+            What::Switcher => {
+                if self.switch_all.is_empty() {
+                    self.populate_switch(self.st.monitor, false, false);
                 }
             }
             What::Clips => self.open_clips(),
@@ -2883,6 +2940,7 @@ impl App {
         }
         self.before = 0;
         self.leave_to_game();
+        self.sync_top_active();
     }
     /// While the switcher is open a click anywhere is about it, on every screen. It has no focus to lose that would tell of
     /// a click beside it.
@@ -2903,7 +2961,7 @@ impl App {
     /// Return the keyboard to whoever had it, if it is still with us.
     fn hand_back(&mut self) {
         let mine = wins::foreground();
-        if self.before != 0 && self.screens.iter().any(|s| s.input == mine) {
+        if self.before != 0 && self.screens.iter().any(|s| s.owns_input(mine)) {
             // The window that was in front may be the one that was just closed.
             let next = Some(self.before).filter(|w| wins::exists(*w)).or_else(|| self.st.wins.iter().find(|w| !w.minimized && wins::exists(w.hwnd) && !wins::elsewhere(w.hwnd)).map(|w| w.hwnd));
             if let Some(w) = next {
@@ -2922,6 +2980,7 @@ impl App {
             self.show_focus(None);
             self.dirty |= topic::VIEW;
         }
+        self.sync_top_active();
     }
     /// Close the menu when nothing comes after it that would have the keyboard.
     pub fn leave_menu(&mut self) {
@@ -2961,7 +3020,7 @@ impl App {
             if let Some(h) = self.screen(monitor).map(|s| s.input) {
                 let front = wins::foreground();
                 if front != h {
-                    if !self.screens.iter().any(|s| s.input == front) {
+                    if !self.screens.iter().any(|s| s.owns_input(front)) {
                         self.before = front;
                     }
                     win::focus(h);
@@ -2970,6 +3029,21 @@ impl App {
                     self.before = self.st.active;
                 }
             }
+        }
+        self.sync_top_active();
+    }
+    /// Keep `State::top_active` aligned with whichever Top Menu Bar menu or popover is currently open.
+    fn sync_top_active(&mut self) {
+        let next = if !self.st.cfg.bar.is_mac() {
+            None
+        } else if let Some(m) = self.shown.menu.as_ref().filter(|m| m.from.y <= crate::views::menubar::H + 2.0) {
+            Some(m.what.clone())
+        } else {
+            self.shown.panel.as_ref().filter(|p| !self.soft && (crate::overlay::top_bar_panel(&self.st, &p.what) || p.what == What::Spotlight || p.what == What::Switcher)).map(|p| p.what.clone())
+        };
+        if self.st.top_active != next {
+            self.st.top_active = next;
+            self.dirty |= topic::VIEW;
         }
     }
     /// Whether this is already open, in any of its variants.
@@ -3010,7 +3084,7 @@ impl App {
     }
     /// What we show needs no banner of Windows. While we may not read it, there is only the banner.
     fn banners(&self) {
-        let off = self.st.cfg.hides_banners() && !self.st.notes_denied && !self.run.trial && !self.run.hands_off;
+        let off = self.st.cfg.hides_banners() && !self.st.notes_denied && !self.run.hands_off;
         if wins::NO_BANNERS.swap(off, Relaxed) && !off {
             wins::let_banner();
         }
@@ -3055,7 +3129,11 @@ impl App {
             }
         }
         if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+            let now = Instant::now();
+            if self.st.toast.as_ref().is_some_and(|cur| is_weaker_phone_mirror(cur, &n, now)) {
+                return;
+            }
+            self.st.toast = Some(Toast { note: n, until: now + secs, to: To::Sender });
             self.st.told_on = self.teller();
             self.dirty |= topic::NOTES;
         }
@@ -3104,7 +3182,7 @@ impl App {
             TellOn::Used => {
                 // What is in front may be the desktop, which is on all of them.
                 let front = wins::foreground();
-                let window = self.st.wins.iter().any(|w| w.hwnd == front) || self.screens.iter().any(|s| s.input == front);
+                let window = self.st.wins.iter().any(|w| w.hwnd == front) || self.screens.iter().any(|s| s.owns_input(front));
                 let at = self.pointer();
                 if window {
                     wins::monitor_of(front)
@@ -3507,7 +3585,7 @@ impl App {
             }
             self.after(Tick::Restyle, 25);
         }
-        if was.general.size != now.general.size || was.bar.edge != now.bar.edge || self.with_bar(&was) != self.with_bar(&now) {
+        if was.general.size != now.general.size || was.bar.mode != now.bar.mode || was.bar.edge != now.bar.edge || self.with_bar(&was) != self.with_bar(&now) {
             let open = self.shown.panel.clone();
             self.start_over();
             // Stay in the settings while trying things out.
@@ -3519,7 +3597,7 @@ impl App {
             let g = &c.general;
             let hides: Vec<Hide> = self.st.displays.iter().map(|d| c.bar.hide_on(&d.key)).collect();
             let keys = (g.win_key, c.search.windows_start, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.search_key);
-            (hides, g.replace_taskbar, keys, c.home.notifications, c.bar.reserve_space, c.bar.hide, c.bar.backing)
+            (hides, g.replace_taskbar, keys, c.home.notifications, c.bar.reserve_space, c.bar.hide, c.bar.menu_bar_hide, c.bar.backing)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -3612,6 +3690,9 @@ impl App {
             self.later(Tick::Stats, 0);
         }
         if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.growth != now.bar.growth || was.bar.icon_size != now.bar.icon_size {
+            if was.bar.icon_size != now.bar.icon_size {
+                self.reserve();
+            }
             self.after(Tick::Restyle, 0);
         }
         if now.bar.zone(Island::Wallpaper).is_some() && was.bar.zone(Island::Wallpaper).is_none() {
@@ -3716,6 +3797,9 @@ impl App {
         self.screens.clear();
         if !self.run.trial {
             taskbar::give_back(Duration::from_secs(2));
+            self.rooms.clone().follow_soon();
+        } else if self.st.cfg.bar.is_mac() {
+            taskbar::finish(Duration::from_secs(1));
             self.rooms.clone().follow_soon();
         }
     }
@@ -3864,4 +3948,42 @@ mod tests {
         assert!(!power_source_changed(base, Some(bat(81, true, false, false, None))));
         assert!(!power_source_changed(None, None));
     }
+
+    #[test]
+    fn phone_link_stub_does_not_overwrite_rich_desktop_toast() {
+        let now = Instant::now();
+        let make = |app: &str, aumid: &str, title: &str, body: &str| notify::Note {
+            id: 1,
+            app: app.into(),
+            aumid: aumid.into(),
+            title: title.into(),
+            body: body.into(),
+            at: 0,
+            face: None,
+            click: None,
+            source: None,
+            tray: None,
+            asks: false,
+        };
+        let cur = Toast { note: make("ChatGPT", "OpenAI.Codex_2p2nqsd0c76g0!App", "dot", "Pump sizing update"), until: now + Duration::from_secs(6), to: To::Sender };
+        let phone = "Microsoft.YourPhone_8wekyb3d8bbwe!YourPhoneNotifications_com.openai.chat";
+        assert!(is_weaker_phone_mirror(&cur, &make("ChatGPT", phone, "ChatGPT 有新通知", ""), now));
+        assert!(is_weaker_phone_mirror(&cur, &make("Phone Link", phone, "ChatGPT 有新通知", ""), now));
+        assert!(!is_weaker_phone_mirror(&cur, &make("Slack", phone, "Slack 有新通知", ""), now));
+        assert!(!is_weaker_phone_mirror(&cur, &make("ChatGPT", phone, "ChatGPT", "Actual reply text"), now));
+        let expired = Toast { until: now - Duration::from_secs(1), ..cur };
+        assert!(!is_weaker_phone_mirror(&expired, &make("ChatGPT", phone, "ChatGPT 有新通知", ""), now));
+    }
+}
+
+/// Prevent a redacted Phone Link stub (empty body) from clobbering an active rich desktop notification for the same app.
+fn is_weaker_phone_mirror(current: &Toast, incoming: &notify::Note, now: Instant) -> bool {
+    if current.until <= now || current.note.body.is_empty() || current.note.aumid.contains("!YourPhoneNotifications_") {
+        return false;
+    }
+    if !incoming.aumid.contains("!YourPhoneNotifications_") || !incoming.body.is_empty() {
+        return false;
+    }
+    let app = &current.note.app;
+    !app.is_empty() && (incoming.app.eq_ignore_ascii_case(app) || incoming.title.to_lowercase().contains(&app.to_lowercase()))
 }
